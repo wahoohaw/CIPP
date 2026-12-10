@@ -1,4 +1,5 @@
 import React, { useMemo, useCallback, useEffect } from "react";
+import { CippIcons } from "../../utils/icon-registry";
 import {
   Typography,
   Divider,
@@ -15,12 +16,6 @@ import {
   Box,
 } from "@mui/material";
 import { Grid } from "@mui/system";
-import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
-import WarningAmberIcon from "@mui/icons-material/WarningAmber";
-import AddIcon from "@mui/icons-material/Add";
-import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
-import PublicIcon from "@mui/icons-material/Public";
 import { useWatch, useFieldArray } from "react-hook-form";
 import CippFormComponent from "./CippFormComponent";
 import { CippFormCondition } from "./CippFormCondition";
@@ -42,6 +37,9 @@ import countryList from "../../data/countryList.json";
  *   formControl   — react-hook-form's return from useForm()
  *   existingPolicy — optional JSON to pre-populate fields (edit mode)
  *   disabled       — optional boolean to make the form read-only
+ *   directorySearch — optional boolean; back the user and group pickers with a type-ahead search
+ *                    of the selected tenant's directory. For editing a tenant's policy, not a
+ *                    template, which has no tenant to search.
  */
 
 // ---------------------------------------------------------------------------
@@ -83,13 +81,91 @@ function specialValueOptions(schemaProp) {
   return vals.map((v) => ({ label: labels[v] ?? v, value: v }));
 }
 
+/** Label for a directory object: "Name (upn)" for a user, the display name for a group. */
+export function directoryObjectLabel(obj) {
+  if (!obj?.displayName) return obj?.userPrincipalName || obj?.mail || obj?.id || "";
+  return obj.userPrincipalName ? `${obj.displayName} (${obj.userPrincipalName})` : obj.displayName;
+}
+
+/**
+ * Type-ahead search of the selected tenant's directory for the user and group pickers.
+ * Graph's $search tokenises names, so "smi" finds "John Smith", and each keystroke fetches one
+ * bounded page instead of the whole user list. The special tokens stay available as static
+ * options next to the search results.
+ */
+function directorySearchApi(kind) {
+  const isUser = kind === "users";
+  const searchFields = isUser
+    ? ["displayName", "userPrincipalName", "mail"]
+    : ["displayName", "mail"];
+  return {
+    url: "/api/ListGraphRequest",
+    dataKey: "Results",
+    queryKey: `CADirectorySearch-${kind}`,
+    data: {
+      Endpoint: kind,
+      $select: isUser ? "id,displayName,userPrincipalName" : "id,displayName,mail",
+      $top: 25,
+      // One page only; also stops the client from following nextLink.
+      noPagination: true,
+    },
+    labelField: directoryObjectLabel,
+    valueField: "id",
+    descriptionField: isUser ? undefined : "mail",
+    manualSearch: true,
+    searchParam: "$search",
+    // Double quotes delimit each clause, so they cannot appear inside the term.
+    searchFormatter: (term) => {
+      const safeTerm = term.replace(/"/g, "");
+      return searchFields.map((field) => `"${field}:${safeTerm}"`).join(" OR ");
+    },
+    mergeOptions: true,
+  };
+}
+
+/** Tenant lists behind the location, application and role pickers on a live policy; values are IDs. */
+export const CA_TENANT_LOOKUPS = {
+  namedLocations: {
+    url: "/api/ListNamedLocations",
+    queryKey: "CANamedLocations",
+    labelField: "displayName",
+    valueField: "id",
+  },
+  servicePrincipals: {
+    url: "/api/ListGraphRequest",
+    dataKey: "Results",
+    queryKey: "CAServicePrincipals",
+    data: { Endpoint: "servicePrincipals", $select: "appId,displayName", $top: 999 },
+    labelField: "displayName",
+    valueField: "appId",
+  },
+  roleDefinitions: {
+    url: "/api/ListGraphRequest",
+    dataKey: "Results",
+    queryKey: "CARoleDefinitions",
+    data: {
+      Endpoint: "roleManagement/directory/roleDefinitions",
+      $select: "templateId,displayName",
+    },
+    labelField: "displayName",
+    // CA policies reference directory roles by their template ID
+    valueField: "templateId",
+  },
+};
+
 // ---------------------------------------------------------------------------
 // Sub-section renderers
 // ---------------------------------------------------------------------------
 
 function SectionHeader({ title, description, requiresLicense, icon }) {
   return (
-    <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+    <Stack
+      direction="row"
+      spacing={1}
+      sx={{
+        alignItems: "center",
+        mb: 1
+      }}>
       {icon}
       <Typography variant="h6">{title}</Typography>
       {requiresLicense && (
@@ -100,7 +176,7 @@ function SectionHeader({ title, description, requiresLicense, icon }) {
       {description && (
         <Tooltip title={description}>
           <IconButton size="small">
-            <InfoOutlinedIcon fontSize="small" />
+            <CippIcons.InfoOutlined fontSize="small" />
           </IconButton>
         </Tooltip>
       )}
@@ -136,7 +212,9 @@ function GuestsOrExternalUsersFields({ formControl, disabled, prefix, direction,
     <>
       <Grid size={{ xs: 12 }}>
         <Divider sx={{ my: 1 }}>
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{
+            color: "text.secondary"
+          }}>
             {Verb} Guests or External Users
           </Typography>
         </Divider>
@@ -153,7 +231,9 @@ function GuestsOrExternalUsersFields({ formControl, disabled, prefix, direction,
           options={typeOptions}
           placeholder="e.g. Service provider, B2B collaboration guest"
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           Select one or more external user types to {direction} {direction === "include" ? "in" : "from"} this
           policy.
         </Typography>
@@ -184,7 +264,9 @@ function GuestsOrExternalUsersFields({ formControl, disabled, prefix, direction,
             ]}
             placeholder="Select tenant scope"
           />
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{
+            color: "text.secondary"
+          }}>
             {scopeHelp}
           </Typography>
         </Grid>
@@ -205,7 +287,9 @@ function GuestsOrExternalUsersFields({ formControl, disabled, prefix, direction,
               disabled={disabled}
               placeholder="Enter tenant GUIDs"
             />
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               Enter the tenant IDs to scope this to (e.g. your partner tenant ID for a service
               provider {direction === "include" ? "inclusion" : "exclusion"}).
             </Typography>
@@ -219,7 +303,12 @@ function GuestsOrExternalUsersFields({ formControl, disabled, prefix, direction,
 // ---------------------------------------------------------------------------
 // Users & Groups section
 // ---------------------------------------------------------------------------
-function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
+function UsersSection({
+  formControl,
+  disabled,
+  prefix = "conditions.users",
+  directorySearch = false,
+}) {
   const schemaDef = resolveRef("#/$defs/conditionalAccessUsers");
   const guestSchema = resolveRef("#/$defs/conditionalAccessGuestsOrExternalUsers");
   const roleOptions = useMemo(
@@ -230,6 +319,16 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
     () => specialValueOptions(schemaDef?.properties?.includeUsers),
     [schemaDef]
   );
+  const userSearchApi = useMemo(
+    () => (directorySearch ? directorySearchApi("users") : undefined),
+    [directorySearch]
+  );
+  const groupSearchApi = useMemo(
+    () => (directorySearch ? directorySearchApi("groups") : undefined),
+    [directorySearch]
+  );
+  // The tenant's role definitions replace the built-in list, so custom roles show by name too
+  const roleApi = directorySearch ? CA_TENANT_LOOKUPS.roleDefinitions : undefined;
 
   const guestTypeOpts = useMemo(() => {
     const prop = guestSchema?.properties?.guestOrExternalUserTypes;
@@ -252,8 +351,14 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
           multiple
           freeSolo
           disabled={disabled}
+          clearOnBlur
           options={specialUserOpts}
-          placeholder="All, None, GuestsOrExternalUsers, or user display names/IDs"
+          api={userSearchApi}
+          placeholder={
+            directorySearch
+              ? "All, None, GuestsOrExternalUsers, or search for users"
+              : "All, None, GuestsOrExternalUsers, or user display names/IDs"
+          }
         />
       </Grid>
       {/* Exclude users */}
@@ -266,8 +371,10 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
           multiple
           freeSolo
           disabled={disabled}
+          clearOnBlur
           options={[{ label: "GuestsOrExternalUsers", value: "GuestsOrExternalUsers" }]}
-          placeholder="User display names or IDs"
+          api={userSearchApi}
+          placeholder={directorySearch ? "Search for users" : "User display names, IDs or %variables%"}
         />
       </Grid>
       {/* Include groups */}
@@ -280,7 +387,9 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
           multiple
           freeSolo
           disabled={disabled}
-          placeholder="Group display names or IDs"
+          clearOnBlur
+          api={groupSearchApi}
+          placeholder={directorySearch ? "Search for groups" : "Group display names, IDs or %variables%"}
         />
       </Grid>
       {/* Exclude groups */}
@@ -293,7 +402,9 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
           multiple
           freeSolo
           disabled={disabled}
-          placeholder="Group display names or IDs"
+          clearOnBlur
+          api={groupSearchApi}
+          placeholder={directorySearch ? "Search for groups" : "Group display names, IDs or %variables%"}
         />
       </Grid>
       {/* Include roles */}
@@ -306,6 +417,7 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
           multiple
           disabled={disabled}
           options={roleOptions}
+          api={roleApi}
           placeholder="Select roles"
         />
       </Grid>
@@ -319,6 +431,7 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
           multiple
           disabled={disabled}
           options={roleOptions}
+          api={roleApi}
           placeholder="Select roles"
         />
       </Grid>
@@ -345,8 +458,12 @@ function UsersSection({ formControl, disabled, prefix = "conditions.users" }) {
 // ---------------------------------------------------------------------------
 // Applications section
 // ---------------------------------------------------------------------------
-function ApplicationsSection({ formControl, disabled, prefix = "conditions.applications" }) {
+function ApplicationsSection({ formControl, disabled, prefix = "conditions.applications", live }) {
   const schemaDef = resolveRef("#/$defs/conditionalAccessApplications");
+  const appApi = useMemo(
+    () => (live ? { ...CA_TENANT_LOOKUPS.servicePrincipals, mergeOptions: true } : undefined),
+    [live]
+  );
   const includeAppOpts = useMemo(
     () => specialValueOptions(schemaDef?.properties?.includeApplications),
     [schemaDef]
@@ -373,6 +490,7 @@ function ApplicationsSection({ formControl, disabled, prefix = "conditions.appli
           freeSolo
           disabled={disabled}
           options={includeAppOpts}
+          api={appApi}
           placeholder="All, Office365, MicrosoftAdminPortals, or app IDs"
         />
       </Grid>
@@ -385,6 +503,7 @@ function ApplicationsSection({ formControl, disabled, prefix = "conditions.appli
           multiple
           freeSolo
           disabled={disabled}
+          api={appApi}
           placeholder="Application client IDs"
         />
       </Grid>
@@ -410,7 +529,9 @@ function ApplicationsSection({ formControl, disabled, prefix = "conditions.appli
           disabled={disabled}
           placeholder="Authentication context IDs (c1-c99) or display names"
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           Used instead of cloud apps. In a template, deployment matches these by display name and
           creates the authentication context in the tenant if it is missing.
         </Typography>
@@ -419,7 +540,9 @@ function ApplicationsSection({ formControl, disabled, prefix = "conditions.appli
       {/* Application filter */}
       <Grid size={{ xs: 12 }}>
         <Divider sx={{ my: 1 }}>
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{
+            color: "text.secondary"
+          }}>
             Application Filter
           </Typography>
         </Divider>
@@ -452,7 +575,7 @@ function ApplicationsSection({ formControl, disabled, prefix = "conditions.appli
 // ---------------------------------------------------------------------------
 // Conditions (client apps, platforms, locations, risk, etc.)
 // ---------------------------------------------------------------------------
-function ConditionsSection({ formControl, disabled }) {
+function ConditionsSection({ formControl, disabled, live }) {
   const condSchema = resolveRef("#/$defs/conditionalAccessConditionSet");
   const platformSchema = resolveRef("#/$defs/conditionalAccessPlatforms");
   const authFlowSchema = resolveRef("#/$defs/conditionalAccessAuthenticationFlows");
@@ -486,7 +609,10 @@ function ConditionsSection({ formControl, disabled }) {
     [condSchema]
   );
   const authFlowOpts = useMemo(
-    () => enumToOptions(authFlowSchema?.properties?.transferMethods),
+    () =>
+      enumToOptions(authFlowSchema?.properties?.transferMethods).filter(
+        (o) => o.value !== "none"
+      ),
     [authFlowSchema]
   );
 
@@ -498,6 +624,10 @@ function ConditionsSection({ formControl, disabled }) {
   const excludeLocOpts = useMemo(
     () => specialValueOptions(locationSchema?.properties?.excludeLocations),
     [locationSchema]
+  );
+  const locationApi = useMemo(
+    () => (live ? { ...CA_TENANT_LOOKUPS.namedLocations, mergeOptions: true } : undefined),
+    [live]
   );
 
   const clientAppsSchema = resolveRef("#/$defs/conditionalAccessClientApplications");
@@ -562,7 +692,8 @@ function ConditionsSection({ formControl, disabled }) {
           freeSolo
           disabled={disabled}
           options={includeLocOpts}
-          placeholder="All, AllTrusted, or named location names"
+          api={locationApi}
+          placeholder="All, AllTrusted, named location names or %variables%"
         />
       </Grid>
       <Grid size={{ xs: 12, md: 6 }}>
@@ -575,14 +706,17 @@ function ConditionsSection({ formControl, disabled }) {
           freeSolo
           disabled={disabled}
           options={excludeLocOpts}
-          placeholder="AllTrusted or named location names"
+          api={locationApi}
+          placeholder="AllTrusted, named location names or %variables%"
         />
       </Grid>
 
       {/* Device filter */}
       <Grid size={{ xs: 12 }}>
         <Divider sx={{ my: 1 }}>
-          <Typography variant="caption" color="text.secondary">
+          <Typography variant="caption" sx={{
+            color: "text.secondary"
+          }}>
             Device Filter
           </Typography>
         </Divider>
@@ -612,11 +746,29 @@ function ConditionsSection({ formControl, disabled }) {
         />
       </Grid>
 
+      {/* Auth flows */}
+      <Grid size={{ xs: 12, md: 4 }}>
+        <CippFormComponent
+          type="autoComplete"
+          name="conditions.authenticationFlows.transferMethods"
+          label="Authentication Flow Transfer Methods"
+          formControl={formControl}
+          multiple
+          creatable={false}
+          disabled={disabled}
+          options={authFlowOpts}
+        />
+      </Grid>
+
       {/* Risk levels */}
       <Grid size={{ xs: 12 }}>
         <Divider sx={{ my: 1 }}>
-          <Stack direction="row" alignItems="center" spacing={0.5}>
-            <Typography variant="caption" color="text.secondary">
+          <Stack direction="row" spacing={0.5} sx={{
+            alignItems: "center"
+          }}>
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               Risk Levels
             </Typography>
             <Chip label="Entra ID P2" size="small" color="warning" variant="outlined" />
@@ -670,24 +822,15 @@ function ConditionsSection({ formControl, disabled }) {
         />
       </Grid>
 
-      {/* Auth flows */}
-      <Grid size={{ xs: 12, md: 4 }}>
-        <CippFormComponent
-          type="autoComplete"
-          name="conditions.authenticationFlows.transferMethods"
-          label="Authentication Flow Transfer Methods"
-          formControl={formControl}
-          multiple={false}
-          disabled={disabled}
-          options={authFlowOpts}
-        />
-      </Grid>
-
       {/* Workload identities */}
       <Grid size={{ xs: 12 }}>
         <Divider sx={{ my: 1 }}>
-          <Stack direction="row" alignItems="center" spacing={0.5}>
-            <Typography variant="caption" color="text.secondary">
+          <Stack direction="row" spacing={0.5} sx={{
+            alignItems: "center"
+          }}>
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               Workload Identities
             </Typography>
             <Chip label="Workload Identities Premium" size="small" color="warning" variant="outlined" />
@@ -706,7 +849,9 @@ function ConditionsSection({ formControl, disabled }) {
           options={includeSpOpts}
           placeholder="All service principals, or service principal object IDs"
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           Scopes the policy to workload identities instead of users. Leave empty for a user policy.
         </Typography>
       </Grid>
@@ -863,7 +1008,9 @@ function GrantControlsSection({ formControl, disabled }) {
           disabled={disabled}
           placeholder="Custom control IDs"
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           Legacy custom controls from an external identity provider, referenced by ID.
         </Typography>
       </Grid>
@@ -874,7 +1021,7 @@ function GrantControlsSection({ formControl, disabled }) {
 // ---------------------------------------------------------------------------
 // Session Controls section
 // ---------------------------------------------------------------------------
-function SessionControlsSection({ formControl, disabled }) {
+function SessionControlsSection({ formControl, disabled, live }) {
   const casSchema = resolveRef("#/$defs/cloudAppSecuritySessionControl");
   const casTypeOpts = useMemo(
     () => enumToOptions(casSchema?.properties?.cloudAppSecurityType),
@@ -908,7 +1055,9 @@ function SessionControlsSection({ formControl, disabled }) {
         <Typography variant="subtitle2" sx={{ mt: 1 }}>
           Application Enforced Restrictions
         </Typography>
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           Only Exchange Online and SharePoint Online support this control.
         </Typography>
       </Grid>
@@ -1031,6 +1180,65 @@ function SessionControlsSection({ formControl, disabled }) {
         />
       </Grid>
 
+      {/* Global Secure Access security profile */}
+      <Grid size={{ xs: 12 }}>
+        <Divider sx={{ my: 1 }} />
+        <Typography variant="subtitle2">Global Secure Access Security Profile</Typography>
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
+          {live
+            ? "Applies one of this tenant's web content filtering security profiles."
+            : "Pick a security profile template to deploy it with the policy, or type the name of a security profile each tenant already has."}{" "}
+          Needs a Microsoft Entra Internet Access licence.
+        </Typography>
+      </Grid>
+      <Grid size={{ xs: 12, md: 4 }}>
+        <CippFormComponent
+          type="switch"
+          name="sessionControls.globalSecureAccessFilteringProfile.isEnabled"
+          label="Enable Security Profile"
+          formControl={formControl}
+          disabled={disabled}
+        />
+      </Grid>
+      <Grid size={{ xs: 12, md: 8 }}>
+        {live ? (
+          <CippFormComponent
+            type="autoComplete"
+            name="sessionControls.globalSecureAccessFilteringProfile.profileId"
+            label="Security profile"
+            formControl={formControl}
+            multiple={false}
+            creatable={false}
+            disabled={disabled}
+            api={{
+              url: "/api/ListGSASecurityProfiles",
+              labelField: "name",
+              valueField: "id",
+              queryKey: "ListGSASecurityProfiles-picker",
+            }}
+          />
+        ) : (
+          <CippFormComponent
+            type="autoComplete"
+            name="sessionControls.globalSecureAccessFilteringProfile._profileTemplate"
+            label="Security profile template or profile name"
+            formControl={formControl}
+            multiple={false}
+            creatable
+            disabled={disabled}
+            api={{
+              url: "/api/ListGSASecurityProfileTemplates",
+              labelField: "name",
+              valueField: "GUID",
+              queryKey: "ListGSASecurityProfileTemplates-picker",
+              excludeTenantFilter: true,
+            }}
+          />
+        )}
+      </Grid>
+
       {/* Resilience defaults */}
       <Grid size={{ xs: 12 }}>
         <Divider sx={{ my: 1 }} />
@@ -1043,7 +1251,9 @@ function SessionControlsSection({ formControl, disabled }) {
           formControl={formControl}
           disabled={disabled}
         />
-        <Typography variant="caption" color="text.secondary">
+        <Typography variant="caption" sx={{
+          color: "text.secondary"
+        }}>
           When enabled, Entra ID will not extend existing sessions during outages.
         </Typography>
       </Grid>
@@ -1085,7 +1295,7 @@ function namedLocationToForm(loc) {
   if (type === "ip") {
     const ipRangesText = Array.isArray(loc.ipRanges)
       ? loc.ipRanges
-          .map((r) => r?.cidrAddress)
+          .map((r) => (typeof r === "string" ? r : r?.cidrAddress))
           .filter((v) => typeof v === "string" && v.trim() !== "")
           .join("\n")
       : "";
@@ -1166,7 +1376,7 @@ function NamedLocationsSection({ formControl, disabled }) {
 
   return (
     <Stack spacing={2}>
-      <Alert severity="info" icon={<PublicIcon fontSize="small" />}>
+      <Alert severity="info" icon={<CippIcons.Public fontSize="small" />}>
         Named locations defined here are stored inside the template and recreated (or matched by
         display name) in the target tenant when the template is deployed. Reference them by name
         in the <strong>Include Locations</strong> / <strong>Exclude Locations</strong> fields
@@ -1174,14 +1384,22 @@ function NamedLocationsSection({ formControl, disabled }) {
       </Alert>
 
       {fields.length === 0 && (
-        <Typography variant="body2" color="text.secondary">
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
           No named locations embedded in this template.
         </Typography>
       )}
 
       {fields.map((field, index) => (
         <Paper key={field.id} variant="outlined" sx={{ p: 2 }}>
-          <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+          <Stack
+            direction="row"
+            spacing={1}
+            sx={{
+              alignItems: "center",
+              mb: 1
+            }}>
             <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
               Named Location #{index + 1}
             </Typography>
@@ -1193,7 +1411,7 @@ function NamedLocationsSection({ formControl, disabled }) {
                   disabled={disabled}
                   aria-label="remove named location"
                 >
-                  <DeleteOutlineIcon fontSize="small" />
+                  <CippIcons.DeleteOutlined fontSize="small" />
                 </IconButton>
               </span>
             </Tooltip>
@@ -1308,7 +1526,7 @@ function NamedLocationsSection({ formControl, disabled }) {
 
       <Box>
         <Button
-          startIcon={<AddIcon />}
+          startIcon={<CippIcons.Add />}
           variant="outlined"
           size="small"
           disabled={disabled}
@@ -1334,6 +1552,7 @@ const CippCAPolicyBuilder = ({
   existingPolicy,
   disabled = false,
   showNamedLocations = false,
+  directorySearch = false,
 }) => {
   const policySchema = caSchema;
 
@@ -1381,6 +1600,21 @@ const CippCAPolicyBuilder = ({
             return;
           }
 
+          // Graph mirrors the security profile here; the editor manages globalSecureAccessFilteringProfile only
+          if (key === "networkAccessSecurity" && prefix === "sessionControls") return;
+          // Template mode keeps the reference under _profileTemplate so extractCAPolicyJSON can rebuild a template link
+          if (key === "globalSecureAccessFilteringProfile" && prefix === "sessionControls") {
+            formControl.setValue(`${path}.isEnabled`, value.isEnabled === true);
+            const ref = value.profileId;
+            if (ref) {
+              formControl.setValue(
+                directorySearch ? `${path}.profileId` : `${path}._profileTemplate`,
+                typeof ref === "object" ? ref : { label: ref, value: ref }
+              );
+            }
+            return;
+          }
+
           // Special handling for authenticationStrength — only extract the policy ID,
           // not the full expanded object (displayName, description, allowedCombinations, etc.)
           if (key === "authenticationStrength" && typeof value === "object" && !Array.isArray(value)) {
@@ -1390,9 +1624,12 @@ const CippCAPolicyBuilder = ({
             return;
           }
 
-          // Special handling for guestOrExternalUserTypes — Graph stores as comma-separated
-          // string but our form uses a multi-select array
-          if (key === "guestOrExternalUserTypes" && typeof value === "string") {
+          // Special handling for guestOrExternalUserTypes / transferMethods — Graph stores as
+          // comma-separated string but our form uses a multi-select array
+          if (
+            (key === "guestOrExternalUserTypes" || key === "transferMethods") &&
+            typeof value === "string"
+          ) {
             const types = value.split(",").filter((t) => t.trim() !== "" && t !== "none");
             if (types.length > 0) {
               formControl.setValue(path, types);
@@ -1420,7 +1657,7 @@ const CippCAPolicyBuilder = ({
       };
       populate(existingPolicy);
     }
-  }, [existingPolicy, formControl]);
+  }, [existingPolicy, formControl, directorySearch]);
 
   // Schema-level validation: extract options for top-level policy state
   const stateOpts = useMemo(
@@ -1461,44 +1698,60 @@ const CippCAPolicyBuilder = ({
 
       {/* Users & Groups */}
       <Accordion defaultExpanded>
-        <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-          <Typography variant="subtitle1" fontWeight={600}>
+        <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
+          <Typography variant="subtitle1" sx={{
+            fontWeight: 600
+          }}>
             Users and Groups
           </Typography>
         </AccordionSummary>
         <AccordionDetails>
-          <UsersSection formControl={formControl} disabled={disabled} />
+          <UsersSection
+            formControl={formControl}
+            disabled={disabled}
+            directorySearch={directorySearch}
+          />
         </AccordionDetails>
       </Accordion>
 
       {/* Cloud Apps or Actions */}
       <Accordion defaultExpanded>
-        <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-          <Typography variant="subtitle1" fontWeight={600}>
+        <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
+          <Typography variant="subtitle1" sx={{
+            fontWeight: 600
+          }}>
             Cloud Apps or Actions
           </Typography>
         </AccordionSummary>
         <AccordionDetails>
-          <ApplicationsSection formControl={formControl} disabled={disabled} />
+          <ApplicationsSection
+            formControl={formControl}
+            disabled={disabled}
+            live={directorySearch}
+          />
         </AccordionDetails>
       </Accordion>
 
       {/* Conditions */}
       <Accordion defaultExpanded>
-        <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-          <Typography variant="subtitle1" fontWeight={600}>
+        <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
+          <Typography variant="subtitle1" sx={{
+            fontWeight: 600
+          }}>
             Conditions
           </Typography>
         </AccordionSummary>
         <AccordionDetails>
-          <ConditionsSection formControl={formControl} disabled={disabled} />
+          <ConditionsSection formControl={formControl} disabled={disabled} live={directorySearch} />
         </AccordionDetails>
       </Accordion>
 
       {/* Grant Controls */}
       <Accordion defaultExpanded>
-        <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-          <Typography variant="subtitle1" fontWeight={600}>
+        <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
+          <Typography variant="subtitle1" sx={{
+            fontWeight: 600
+          }}>
             Grant Controls
           </Typography>
         </AccordionSummary>
@@ -1509,22 +1762,28 @@ const CippCAPolicyBuilder = ({
 
       {/* Session Controls */}
       <Accordion>
-        <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-          <Typography variant="subtitle1" fontWeight={600}>
+        <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
+          <Typography variant="subtitle1" sx={{
+            fontWeight: 600
+          }}>
             Session Controls
           </Typography>
         </AccordionSummary>
         <AccordionDetails>
-          <SessionControlsSection formControl={formControl} disabled={disabled} />
+          <SessionControlsSection formControl={formControl} disabled={disabled} live={directorySearch} />
         </AccordionDetails>
       </Accordion>
 
       {/* Named Locations (template only) */}
       {showNamedLocations && (
         <Accordion>
-          <AccordionSummary expandIcon={<ExpandMoreIcon />}>
-            <Stack direction="row" alignItems="center" spacing={1}>
-              <Typography variant="subtitle1" fontWeight={600}>
+          <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
+            <Stack direction="row" spacing={1} sx={{
+              alignItems: "center"
+            }}>
+              <Typography variant="subtitle1" sx={{
+                fontWeight: 600
+              }}>
                 Named Locations
               </Typography>
               <Chip label="Template" size="small" variant="outlined" />
@@ -1550,8 +1809,11 @@ export default CippCAPolicyBuilder;
  *
  * Absent keys are fine: the backend canonicalizer (Format-CIPPCAPolicy) restores every managed
  * key it needs as its cleared form at deploy/edit time, so this stays a plain payload cleanup.
+ *
+ * Pass the stored template as `original` when editing a template: the form only holds the
+ * authentication strength id, and deploy matches a custom strength by its displayName.
  */
-export function extractCAPolicyJSON(formValues) {
+export function extractCAPolicyJSON(formValues, original) {
   const clean = (obj) => {
     if (obj === null || obj === undefined) return undefined;
 
@@ -1631,6 +1893,14 @@ export function extractCAPolicyJSON(formValues) {
     return guestObj;
   };
 
+  const authFlows = cleaned.conditions?.authenticationFlows;
+  if (Array.isArray(authFlows?.transferMethods)) {
+    // Graph returns flags in enum order; any other order reads as drift on compare
+    authFlows.transferMethods = caSchema.$defs.conditionalAccessAuthenticationFlows.properties.transferMethods.enum
+      .filter((m) => authFlows.transferMethods.includes(m))
+      .join(",");
+  }
+
   if (cleaned.conditions?.users?.excludeGuestsOrExternalUsers) {
     cleaned.conditions.users.excludeGuestsOrExternalUsers = fixGuestExternalUsers(
       cleaned.conditions.users.excludeGuestsOrExternalUsers
@@ -1645,16 +1915,48 @@ export function extractCAPolicyJSON(formValues) {
   // Post-process: strip session control sub-objects where isEnabled is false.
   // Graph validates fields like `mode` even when disabled — safest to omit entirely; the backend
   // canonicalizer turns the resulting absence into the null that clears it on the policy.
+  // A typed profile name comes back with label === value; a picked template keeps its {label, value} link
+  const profileTemplate = formValues?.sessionControls?.globalSecureAccessFilteringProfile?._profileTemplate;
+  if (profileTemplate?.value && cleaned.sessionControls?.globalSecureAccessFilteringProfile) {
+    cleaned.sessionControls.globalSecureAccessFilteringProfile.profileId =
+      profileTemplate.label === profileTemplate.value
+        ? profileTemplate.value
+        : { label: profileTemplate.label, value: profileTemplate.value };
+  }
   if (cleaned.sessionControls) {
+    delete cleaned.sessionControls.networkAccessSecurity;
     const sessionKeys = [
       "applicationEnforcedRestrictions",
       "cloudAppSecurity",
       "signInFrequency",
       "persistentBrowser",
+      "globalSecureAccessFilteringProfile",
     ];
     for (const key of sessionKeys) {
       if (cleaned.sessionControls[key]?.isEnabled === false) {
         delete cleaned.sessionControls[key];
+      }
+    }
+    // signInFrequency.value comes off the "number" form field as a Number (or null when
+    // empty), but Graph types it Int32 — coerce it. When frequencyInterval is everyTime,
+    // Graph requires value/type to be null rather than merely absent; drop them here and
+    // let the backend canonicalizer supply the explicit nulls at deploy.
+    const signInFrequency = cleaned.sessionControls.signInFrequency;
+    if (signInFrequency) {
+      if (
+        signInFrequency.value !== undefined &&
+        signInFrequency.value !== null &&
+        signInFrequency.value !== ""
+      ) {
+        signInFrequency.value = Number(signInFrequency.value);
+      }
+      const frequencyInterval =
+        typeof signInFrequency.frequencyInterval === "object"
+          ? signInFrequency.frequencyInterval?.value
+          : signInFrequency.frequencyInterval;
+      if (frequencyInterval === "everyTime") {
+        delete signInFrequency.value;
+        delete signInFrequency.type;
       }
     }
     // `disableResilienceDefaults` defaults to false from the switch even when
@@ -1681,6 +1983,11 @@ export function extractCAPolicyJSON(formValues) {
     if (graphLocations.length > 0) {
       cleaned.LocationInfo = graphLocations;
     }
+  }
+
+  const originalStrength = original?.grantControls?.authenticationStrength;
+  if (originalStrength?.id && originalStrength.id === cleaned.grantControls?.authenticationStrength?.id) {
+    cleaned.grantControls.authenticationStrength = originalStrength;
   }
 
   return cleaned;

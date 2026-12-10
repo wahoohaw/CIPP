@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { CippIcons } from '../../utils/icon-registry'
 import {
   Button,
   Stack,
@@ -13,7 +14,6 @@ import {
   ToggleButton,
   ToggleButtonGroup,
 } from '@mui/material'
-import { CloudUpload, Search, Visibility } from '@mui/icons-material'
 import { useForm, useWatch } from 'react-hook-form'
 import { CippOffCanvas } from './CippOffCanvas'
 import { ApiGetCall, ApiPostCall } from '../../api/ApiCall'
@@ -21,6 +21,9 @@ import CippJsonView from '../CippFormPages/CippJSONView'
 import { CippApiResults } from './CippApiResults'
 import { CippFormTenantSelector } from './CippFormTenantSelector'
 import { CippTemplateCatalog } from './CippTemplateCatalog'
+import CippFormComponent from './CippFormComponent'
+import { CippFormCondition } from './CippFormCondition'
+import { TEMPLATE_CAPTURE_FIELDS } from './CippIntunePolicyActions'
 
 const modeConfig = {
   Intune: {
@@ -77,6 +80,13 @@ const modeConfig = {
     tenantSource: false,
     relatedQueryKeys: ['ListDlpCompliancePolicyTemplates'],
   },
+  PIMRoleSettings: {
+    label: 'PIM Role Settings',
+    types: ['PIMRoleSettingsTemplate'],
+    tenantSource: false,
+    // The list queryKey is tenant-suffixed (ListPIMRoleSettingsTemplates-<tenant>), so match with a wildcard.
+    relatedQueryKeys: ['ListPIMRoleSettingsTemplates*'],
+  },
 }
 
 export const CippPolicyImportDrawer = ({
@@ -94,6 +104,14 @@ export const CippPolicyImportDrawer = ({
   const formControl = useForm()
 
   const tenantFilter = useWatch({ control: formControl.control, name: 'tenantFilter' })
+  const [replaceExisting, keepVariables] = useWatch({
+    control: formControl.control,
+    name: ['ReplaceExisting', 'KeepVariables'],
+  })
+  const captureOptions = {
+    ReplaceExisting: replaceExisting === true,
+    KeepVariables: replaceExisting === true && keepVariables === true,
+  }
 
   const tenantPolicies = ApiGetCall({
     url:
@@ -135,6 +153,7 @@ export const CippPolicyImportDrawer = ({
           url: '/api/AddCATemplate',
           data: {
             tenantFilter: tenantFilter?.value,
+            ...captureOptions,
             ...policyData,
           },
         })
@@ -154,6 +173,7 @@ export const CippPolicyImportDrawer = ({
           url: '/api/AddIntuneTemplate',
           data: {
             tenantFilter: tenantFilter?.value,
+            ...captureOptions,
             ID: policy.id,
             URLName: policy.URLName || 'GroupPolicyConfigurations',
           },
@@ -232,7 +252,7 @@ export const CippPolicyImportDrawer = ({
       <PermissionButton
         {...(PermissionButton === Button ? {} : { requiredPermissions })}
         onClick={() => setDrawerVisible(true)}
-        startIcon={<CloudUpload />}
+        startIcon={<CippIcons.CloudUpload />}
       >
         {buttonText}
       </PermissionButton>
@@ -242,10 +262,16 @@ export const CippPolicyImportDrawer = ({
         onClose={handleCloseDrawer}
         size="xl"
         footer={
-          <Stack direction="row" justifyContent="flex-start" spacing={2}>
-            <Button variant="outlined" onClick={handleCloseDrawer}>
-              Close
-            </Button>
+          <Stack spacing={2}>
+            <CippApiResults apiObject={tenantPolicies} errorsOnly />
+            <CippApiResults apiObject={importPolicy} />
+            <Stack direction="row" spacing={2} sx={{
+              justifyContent: "flex-start"
+            }}>
+              <Button variant="outlined" onClick={handleCloseDrawer}>
+                Close
+              </Button>
+            </Stack>
           </Stack>
         }
       >
@@ -285,6 +311,16 @@ export const CippPolicyImportDrawer = ({
                   allTenants={false}
                   type="single"
                 />
+                {mode !== 'Standards' &&
+                  TEMPLATE_CAPTURE_FIELDS.map(({ condition, ...field }) =>
+                    condition ? (
+                      <CippFormCondition key={field.name} {...condition} formControl={formControl}>
+                        <CippFormComponent {...field} formControl={formControl} />
+                      </CippFormCondition>
+                    ) : (
+                      <CippFormComponent key={field.name} {...field} formControl={formControl} />
+                    )
+                  )}
               </Box>
 
               <TextField
@@ -292,11 +328,13 @@ export const CippPolicyImportDrawer = ({
                 label="Search Policies"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                InputProps={{
-                  startAdornment: <Search sx={{ mr: 1, color: 'text.secondary' }} />,
-                }}
                 placeholder="Search by policy name or description..."
                 sx={{ mb: 2 }}
+                slotProps={{
+                  input: {
+                    startAdornment: <CippIcons.Search sx={{ mr: 1, color: 'text.secondary' }} />,
+                  }
+                }}
               />
 
               <Typography variant="h6" sx={{ mb: 1 }}>
@@ -308,7 +346,13 @@ export const CippPolicyImportDrawer = ({
                   <>
                     {[...Array(3)].map((_, index) => (
                       <Box key={index} sx={{ mb: 3 }}>
-                        <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 1 }}>
+                        <Stack
+                          direction="row"
+                          spacing={2}
+                          sx={{
+                            alignItems: "center",
+                            mb: 1
+                          }}>
                           <Skeleton variant="rectangular" width={80} height={36} />
                           <Skeleton variant="rectangular" width={120} height={36} />
                           <Skeleton variant="text" width={300} height={32} />
@@ -322,7 +366,13 @@ export const CippPolicyImportDrawer = ({
                     if (!policy) return null
                     return (
                       <Box key={policy.id || policy.GUID || index} sx={{ mb: 3 }}>
-                        <Stack direction="row" spacing={2} alignItems="flex-start" sx={{ mb: 1 }}>
+                        <Stack
+                          direction="row"
+                          spacing={2}
+                          sx={{
+                            alignItems: "flex-start",
+                            mb: 1
+                          }}>
                           <Button
                             variant="contained"
                             color="primary"
@@ -334,7 +384,7 @@ export const CippPolicyImportDrawer = ({
                           </Button>
                           <Button
                             variant="outlined"
-                            startIcon={<Visibility />}
+                            startIcon={<CippIcons.EyeIcon />}
                             onClick={() => handleViewPolicy(policy)}
                             sx={{ minWidth: 120, flexShrink: 0 }}
                           >
@@ -345,29 +395,33 @@ export const CippPolicyImportDrawer = ({
                               {formatPolicyName(policy)}
                             </Typography>
                             {policy?.description && (
-                              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                              <Typography
+                                variant="body2"
+                                sx={{
+                                  color: "text.secondary",
+                                  mt: 0.5
+                                }}>
                                 {policy.description}
                               </Typography>
                             )}
                           </Box>
                         </Stack>
                       </Box>
-                    )
+                    );
                   })
                 ) : tenantFilter?.value ? (
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" sx={{
+                    color: "text.secondary"
+                  }}>
                     No policies available.
                   </Typography>
                 ) : (
-                  <Typography variant="body2" color="text.secondary">
+                  <Typography variant="body2" sx={{
+                    color: "text.secondary"
+                  }}>
                     Select a tenant to browse its policies.
                   </Typography>
                 )}
-              </Box>
-
-              <Box sx={{ flexShrink: 0 }}>
-                <CippApiResults apiObject={tenantPolicies} errorsOnly />
-                <CippApiResults apiObject={importPolicy} />
               </Box>
             </Box>
           )}
@@ -396,5 +450,5 @@ export const CippPolicyImportDrawer = ({
         </DialogActions>
       </Dialog>
     </>
-  )
+  );
 }

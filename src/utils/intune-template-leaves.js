@@ -159,8 +159,8 @@ export const buildIntuneSettingLeaves = (policy, getDefinition) => {
         path: [...path, 'choiceSettingValue', 'value'],
         options: optionsFromDefinition(definition),
         value: instance.choiceSettingValue.value,
-        // Intune swaps the child settings when the selected option changes. CIPP has no dependency
-        // data to do the same, so the children below stay as they were and the field says so.
+        // use-intune-policy-editor swaps the children when another option is picked. A variable
+        // cannot be resolved to an option there, so the children stay as they were and the field says so.
         hasDependentChildren: children.length > 0,
       })
 
@@ -190,14 +190,17 @@ export const buildIntuneSettingLeaves = (policy, getDefinition) => {
     }
 
     if (Array.isArray(instance.simpleSettingCollectionValue)) {
+      // An empty list has no entry to copy the type from, so it comes from the definition.
+      const itemType =
+        instance.simpleSettingCollectionValue[0]?.[ODATA] ??
+        definition?.valueDefinition?.[ODATA]?.replace(/Definition$/, '')
       pushLeaf({
         ...common,
         kind: 'simpleCollection',
         path: [...path, 'simpleSettingCollectionValue'],
         items: instance.simpleSettingCollectionValue,
-        valueType: valueTypeFromODataType(
-          instance.simpleSettingCollectionValue[0]?.[ODATA]
-        ),
+        itemType,
+        valueType: valueTypeFromODataType(itemType),
         value: instance.simpleSettingCollectionValue.map((item) => item?.value),
       })
       return
@@ -220,8 +223,9 @@ export const buildIntuneSettingLeaves = (policy, getDefinition) => {
 
   if (Array.isArray(policy.omaSettings)) {
     policy.omaSettings.forEach((omaSetting, index) => {
+      const isBoolean = omaSetting?.[ODATA]?.includes('Boolean')
       pushLeaf({
-        kind: 'oma',
+        kind: isBoolean ? 'boolean' : 'oma',
         label:
           omaSetting?.displayName ||
           omaSetting?.omaUri ||
@@ -234,10 +238,12 @@ export const buildIntuneSettingLeaves = (policy, getDefinition) => {
         helpText: omaSetting?.description || null,
         infoUrls: [],
         path: ['omaSettings', index, 'value'],
-        valueType: omaSetting?.[ODATA]?.includes('Integer')
-          ? 'integer'
-          : 'string',
-        value: omaSetting?.value,
+        valueType: isBoolean
+          ? 'boolean'
+          : omaSetting?.[ODATA]?.includes('Integer')
+            ? 'integer'
+            : 'string',
+        value: isBoolean ? booleanFromStored(omaSetting?.value) : omaSetting?.value,
       })
     })
   }
@@ -266,6 +272,7 @@ const READ_ONLY_PROPERTIES = [
   'deviceSettingStateSummaries',
   'assignments',
   'templateReference',
+  'deployedAppCount',
 ]
 
 // The name and description are edited as template metadata at the top of the page, and the backend
@@ -275,7 +282,33 @@ const IDENTITY_PROPERTIES = ['name', 'displayName', 'description']
 // Classic device configuration policies are a flat object of typed properties rather than a setting
 // tree. They get the same leaf treatment for the same reason: patching by path is what keeps their
 // root @odata.type - the property that decides which Graph endpoint they deploy to - intact.
-export const buildIntunePropertyLeaves = (policy, translate = (key) => key) => {
+//
+// With the Graph schema (public/intune-graph-schema.json) each property is typed by what Graph declares
+// rather than by the JSON it happens to be stored as, so a boolean stored as the text "false" is still
+// edited, and saved, as a boolean. Properties the schema does not describe fall back to the stored type.
+const EDM_VALUE_TYPES = {
+  'Edm.Int16': 'integer',
+  'Edm.Int32': 'integer',
+  'Edm.Int64': 'integer',
+  'Edm.Byte': 'integer',
+  'Edm.Double': 'number',
+  'Edm.Single': 'number',
+  'Edm.Decimal': 'number',
+  'Edm.DateTimeOffset': 'dateTime',
+}
+
+const booleanFromStored = (value) => {
+  if (value === 'true' || value === 'True') return true
+  if (value === 'false' || value === 'False') return false
+  return value
+}
+
+export const buildIntunePropertyLeaves = (
+  policy,
+  translate = (key) => key,
+  schema = null,
+  rootType = null
+) => {
   const leaves = []
   if (!policy || typeof policy !== 'object') return leaves
 
@@ -283,7 +316,12 @@ export const buildIntunePropertyLeaves = (policy, translate = (key) => key) => {
     leaves.push({ ...leaf, index: leaves.length })
   }
 
-  const walk = (node, path, depth, groupLabel) => {
+  const walk = (node, path, depth, groupLabel, typeName) => {
+    // A node's own @odata.type wins: a payload can carry a subtype where its parent declares the base.
+    const ownType =
+      typeof node[ODATA] === 'string' ? node[ODATA].replace(/^#/, '') : null
+    const declared = schema?.types?.[ownType ?? typeName]
+
     Object.entries(node).forEach(([key, value]) => {
       if (key.includes(ODATA) || key.includes('@odata') || key.startsWith('#'))
         return
@@ -304,6 +342,40 @@ export const buildIntunePropertyLeaves = (policy, translate = (key) => key) => {
         helpText: null,
         infoUrls: [],
         path: nextPath,
+      }
+
+      const declaredType = declared?.[key]
+      const innerType = declaredType?.startsWith('Collection(')
+        ? declaredType.slice(11, -1)
+        : declaredType
+      const enumType = schema?.enums?.[innerType]
+      const enumOptions =
+        enumType && !enumType.flags
+          ? enumType.members.map((member) => ({
+              label: translate(member),
+              value: member,
+            }))
+          : undefined
+
+      if (declaredType && typeof value !== 'object') {
+        if (innerType === 'Edm.Boolean') {
+          pushLeaf({
+            ...common,
+            kind: 'boolean',
+            valueType: 'boolean',
+            value: booleanFromStored(value),
+          })
+        } else if (enumOptions) {
+          pushLeaf({ ...common, kind: 'choice', options: enumOptions, value })
+        } else {
+          pushLeaf({
+            ...common,
+            kind: 'simple',
+            valueType: EDM_VALUE_TYPES[innerType] ?? 'string',
+            value,
+          })
+        }
+        return
       }
 
       if (typeof value === 'boolean') {
@@ -330,9 +402,12 @@ export const buildIntunePropertyLeaves = (policy, translate = (key) => key) => {
           pushLeaf({
             ...common,
             kind: 'primitiveArray',
-            valueType: value.every((item) => typeof item === 'number')
-              ? 'integer'
-              : 'string',
+            valueType: declaredType
+              ? EDM_VALUE_TYPES[innerType] ?? 'string'
+              : value.every((item) => typeof item === 'number')
+                ? 'integer'
+                : 'string',
+            options: enumOptions,
             value,
           })
           return
@@ -343,7 +418,8 @@ export const buildIntunePropertyLeaves = (policy, translate = (key) => key) => {
               item,
               [...nextPath, itemIndex],
               depth + 1,
-              `${translate(key)} ${itemIndex + 1}`
+              `${translate(key)} ${itemIndex + 1}`,
+              innerType
             )
           }
         })
@@ -351,12 +427,26 @@ export const buildIntunePropertyLeaves = (policy, translate = (key) => key) => {
       }
 
       if (typeof value === 'object') {
-        walk(value, nextPath, depth + 1, translate(key))
+        walk(value, nextPath, depth + 1, translate(key), innerType)
       }
     })
   }
 
-  walk(policy, [], 0, null)
+  // Captured app protection templates name their type only in the collection they were read from:
+  // "...#deviceAppManagement/iosManagedAppProtections/$entity".
+  const contextCollection = String(policy['@odata.context'] ?? '').match(
+    /#\w+\/(\w+)/
+  )?.[1]
+  const contextType =
+    contextCollection &&
+    `microsoft.graph.${contextCollection.replace(/ies$/, 'y').replace(/s$/, '')}`
+  walk(
+    policy,
+    [],
+    0,
+    null,
+    schema?.types?.[contextType] ? contextType : rootType
+  )
   return leaves
 }
 
@@ -384,13 +474,19 @@ export const defaultValueForLeaf = (leaf) => {
         value,
       }))
     case 'boolean':
-      return { label: leaf.value ? 'True' : 'False', value: leaf.value }
+      // A variable, or text the schema says should be a boolean but is not one, is shown as stored.
+      return typeof leaf.value === 'boolean'
+        ? { label: leaf.value ? 'True' : 'False', value: leaf.value }
+        : { label: String(leaf.value ?? ''), value: leaf.value }
     case 'unsupported':
       return undefined
     default:
       // Numbers are handed over as text: the shared text field renders `value || ''`, which would
-      // blank out a legitimate 0. Coercion converts it back on save.
-      return typeof leaf.value === 'number' ? String(leaf.value) : leaf.value
+      // blank out a legitimate 0. Coercion converts it back on save. A null stays out of the form so
+      // an untouched field does not save as "".
+      return typeof leaf.value === 'number'
+        ? String(leaf.value)
+        : (leaf.value ?? undefined)
   }
 }
 
@@ -421,7 +517,7 @@ const coerceScalar = (raw, valueType, fallback) => {
     if (value === 'false' || value === 'False') return false
     return fallback
   }
-  if (valueType !== 'integer') return value ?? ''
+  if (valueType !== 'integer' && valueType !== 'number') return value ?? ''
   if (value === '' || value === null || value === undefined) return fallback
   const asNumber = Number(value)
   // An unparseable number would deploy as NaN, so the stored value wins instead.
@@ -468,7 +564,10 @@ export const applyIntuneSettingEdits = (originalPolicy, leaves, formValues) => {
       const next = entries.map((entry, entryIndex) => {
         // Reuse the original item so its @odata.type and any other properties carry over; new
         // entries inherit the shape of the first existing one.
-        const template = leaf.items?.[entryIndex] ?? leaf.items?.[0] ?? {}
+        const template =
+          leaf.items?.[entryIndex] ??
+          leaf.items?.[0] ??
+          (leaf.itemType ? { [ODATA]: leaf.itemType } : {})
         return {
           ...structuredClone(template),
           value: coerceScalar(entry, leaf.valueType, unwrap(entry)),

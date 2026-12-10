@@ -1,9 +1,9 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useRouter } from "next/router";
 import PropTypes from "prop-types";
-import ArrowLeftIcon from "@heroicons/react/24/outline/ArrowLeftIcon";
 import {
+  Alert,
   Box,
   Container,
   Divider,
@@ -15,13 +15,14 @@ import {
   Typography,
 } from "@mui/material";
 import { ActionsMenu } from "../components/actions-menu";
-import { getIconByName } from "../utils/icon-registry";
+import { CippIcons, getIconByName } from "../utils/icon-registry"
 import { useIsMobileLayout } from "../hooks/use-breakpoint";
 import { useActionsDispatch } from "../hooks/use-actions-dispatch";
 import { TabNavigationContext, useTabNavigationValue } from "./tab-navigation-context";
 import { CippPageActionsFab } from "../components/CippComponents/CippPageActionsFab";
 import { CippTabPicker } from "../components/CippComponents/CippTabPicker";
 import { ApiGetCall } from "../api/ApiCall";
+import { getHiddenPages } from "../utils/filter-menu-items";
 
 export const HeaderedTabbedLayout = (props) => {
   const {
@@ -73,15 +74,7 @@ export const HeaderedTabbedLayout = (props) => {
   });
   const visibleTabs = useMemo(() => {
     if (!featureFlags.isSuccess || !Array.isArray(featureFlags.data)) return tabOptions;
-    const disabledPages = featureFlags.data
-      .filter((flag) => flag.Enabled === false || flag.enabled === false)
-      .flatMap((flag) => flag.Pages || flag.pages || [])
-      .filter((page) => typeof page === "string");
-    const replacedPages = featureFlags.data
-      .filter((flag) => flag.Enabled === true || flag.enabled === true)
-      .flatMap((flag) => flag.HidesPages || flag.hidesPages || [])
-      .filter((page) => typeof page === "string");
-    const hiddenPages = [...disabledPages, ...replacedPages];
+    const hiddenPages = getHiddenPages(featureFlags.data);
     if (hiddenPages.length === 0) return tabOptions;
     return tabOptions.filter((option) => !hiddenPages.includes(option.path));
   }, [tabOptions, featureFlags.isSuccess, featureFlags.data]);
@@ -98,6 +91,30 @@ export const HeaderedTabbedLayout = (props) => {
   // stale-but-present data quite happily; aligning down keeps the two surfaces identical
   // without changing desktop.
   const { visibleActions, isDisabled, dispatch } = actionsDispatch;
+
+  // ?action=<label> (from the Actions scope of universal search) opens that action once the
+  // page's record has loaded. The param is dropped first so a re-render cannot run it twice.
+  // When this record can't take the action, the param stays and a notice says so; picking
+  // another record in the title switcher keeps the param and tries again.
+  const requestedAction = router.query.action;
+  // Some labels have per-platform variants (Wipe Device); take the one this record allows.
+  const requestedMatches =
+    requestedAction && actionsData
+      ? visibleActions.filter((item) => item.label === requestedAction)
+      : [];
+  const requested =
+    requestedMatches.find((item) => !isDisabled(item)) ?? requestedMatches[0];
+  const requestedBlocked = !!requestedAction && !!actionsData && (!requested || isDisabled(requested));
+  const clearRequestedAction = () => {
+    const { action: _drop, ...query } = router.query;
+    router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
+  };
+  useEffect(() => {
+    if (!requested || isDisabled(requested)) return;
+    clearRequestedAction();
+    dispatch(requested);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedAction, actionsData]);
   const sheetActions = useMemo(
     () =>
       isMobile
@@ -129,12 +146,15 @@ export const HeaderedTabbedLayout = (props) => {
       // title above them. Gap applies to both axes, so the row gap is set separately or the
       // stacked pairs end up as far apart vertically as they are horizontally.
       <Stack
-        alignItems="center"
-        flexWrap="wrap"
         useFlexGap
         direction="row"
-        sx={{ columnGap: 2, rowGap: 0.5, minWidth: 0 }}
-      >
+        sx={{
+          alignItems: "center",
+          flexWrap: "wrap",
+          columnGap: 2,
+          rowGap: 0.5,
+          minWidth: 0
+        }}>
         {/* minWidth: 0 down the whole chain, and flexShrink: 0 on the icon. A copy-chip
             already carries MUI's ellipsis and maxWidth: 100%, but flex items default to
             min-width: auto, so every ancestor grew to fit instead of letting it truncate —
@@ -148,19 +168,24 @@ export const HeaderedTabbedLayout = (props) => {
           ) : (
             <Stack
               key={index}
-              alignItems="center"
               direction="row"
               spacing={1}
-              sx={{ minWidth: 0, maxWidth: "100%" }}
-            >
+              sx={{
+                alignItems: "center",
+                minWidth: 0,
+                maxWidth: "100%"
+              }}>
               <SvgIcon fontSize="small" sx={{ flexShrink: 0 }}>
                 {item.icon}
               </SvgIcon>
               <Typography
-                color="text.secondary"
+                component="div"
                 variant="body2"
-                sx={{ minWidth: 0, "& .MuiChip-root": { maxWidth: "100%" } }}
-              >
+                sx={{
+                  color: "text.secondary",
+                  minWidth: 0,
+                  "& .MuiChip-root": { maxWidth: "100%" }
+                }}>
                 {item.text}
               </Typography>
             </Stack>
@@ -186,21 +211,23 @@ export const HeaderedTabbedLayout = (props) => {
             <Stack spacing={2}>
               <Stack spacing={1}>
                 <Stack
-                  alignItems={isMobile ? "center" : "flex-start"}
                   direction="row"
-                  justifyContent="space-between"
                   spacing={1}
-                >
+                  sx={{
+                    alignItems: isMobile ? "center" : "flex-start",
+                    justifyContent: "space-between"
+                  }}>
                   {/* minWidth: 0 so a long tenant/entity name truncates in the space the
                       picker leaves rather than pushing it off the right edge of the row.
                       Scoped to the picker's own breakpoint — above md this is unchanged. */}
                   <Stack spacing={1} sx={{ minWidth: { xs: 0, md: "auto" } }}>
                     <Stack
-                      alignItems="center"
                       direction="row"
                       spacing={1}
-                      justifyContent="space-between"
-                    >
+                      sx={{
+                        alignItems: "center",
+                        justifyContent: "space-between"
+                      }}>
                       {/* A name-shaped skeleton, not the word "Loading...": the header is
                           the entity's identity, and a text placeholder reads as a title.
                           titleControl lets a page swap the text for an interactive control
@@ -281,6 +308,12 @@ export const HeaderedTabbedLayout = (props) => {
                 }
               }
             >
+              {requestedBlocked && (
+                <Alert severity="info" onClose={clearRequestedAction} sx={{ my: 2 }}>
+                  &quot;{requestedAction}&quot; isn&apos;t available for {title}. Pick someone else
+                  from the name above, or close this message.
+                </Alert>
+              )}
               {children}
             </Box>
           </Stack>
@@ -311,10 +344,14 @@ HeaderedTabbedLayout.propTypes = {
   ).isRequired,
   title: PropTypes.string.isRequired,
   subtitle: PropTypes.arrayOf(
-    PropTypes.shape({
-      icon: PropTypes.node.isRequired,
-      text: PropTypes.string.isRequired,
-    })
+    PropTypes.oneOfType([
+      PropTypes.shape({
+        icon: PropTypes.node.isRequired,
+        // Often a copy-chip (or other node), not plain text — see users/groups headers.
+        text: PropTypes.node.isRequired,
+      }),
+      PropTypes.shape({ component: PropTypes.node.isRequired }),
+    ])
   ),
   actions: PropTypes.arrayOf(
     PropTypes.shape({

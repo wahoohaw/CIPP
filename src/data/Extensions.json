@@ -18,6 +18,43 @@
     "mappingRequired": false
   },
   {
+    "name": "CyberDrain Managed Baselines",
+    "id": "CyberDrainManagedBaselines",
+    "type": "ManagedBaselines",
+    "cat": "Baselines",
+    "logo": "/assets/integrations/cipp-api.png",
+    "description": "Enable the Managed Baselines integration to use baselines published and maintained by CyberDrain, and to request a custom baseline for your MSP.",
+    "helpText": "Enter the API key from your Managed Baselines subscription. Once enabled, the Managed tab under Baselines lists CyberDrain's published baselines and lets you request a custom baseline for your MSP. CIPP only contacts the service while this integration is enabled.",
+    "upgradeUrl": "",
+    "links": [
+      {
+        "name": "Managed Baselines Documentation",
+        "url": "https://docs.cipp.app/user-documentation/cipp/integrations/managed-baselines"
+      }
+    ],
+    "SettingOptions": [
+      {
+        "type": "switch",
+        "name": "CyberDrainManagedBaselines.Enabled",
+        "label": "Enable Integration"
+      },
+      {
+        "type": "password",
+        "name": "CyberDrainManagedBaselines.APIKey",
+        "label": "Managed Baselines API Key",
+        "placeholder": "Enter your API key. Leave blank to keep your current key.",
+        "required": true,
+        "condition": {
+          "field": "CyberDrainManagedBaselines.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      }
+    ],
+    "mappingRequired": false
+  },
+  {
     "name": "Sherweb",
     "id": "Sherweb",
     "type": "Sherweb",
@@ -31,6 +68,10 @@
       {
         "name": "Sherweb CIPP Integration",
         "url": "https://info.sherweb.com/sherweb-cipp-integration"
+      },
+      {
+        "name": "Sherweb Cumulus Portal",
+        "url": "https://cumulus.sherweb.com/"
       }
     ],
     "SettingOptions": [
@@ -466,6 +507,45 @@
       },
       {
         "type": "switch",
+        "name": "HaloPSA.CloseResolvedTickets",
+        "label": "Close tickets when the alert clears",
+        "helperText": "When an alert stops finding anything on two runs in a row, CIPP adds a note to its open ticket and closes it with the outcome below. Tickets someone already closed are left alone.",
+        "condition": {
+          "field": "HaloPSA.ConsolidateTickets",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "hide"
+        }
+      },
+      {
+        "type": "autoComplete",
+        "name": "HaloPSA.CloseOutcome",
+        "dependsOn": "HaloPSA.TicketType",
+        "label": "HaloPSA Close Outcome",
+        "placeholder": "Select the outcome that closes a ticket",
+        "helperText": "The action CIPP uses to close a ticket when its alert clears. Pick an outcome that sets a closed status and that your HaloPSA API user can run.",
+        "fullRow": true,
+        "multiple": false,
+        "api": {
+          "url": "/api/ExecExtensionMapping",
+          "data": {
+            "List": "HaloPSAFields"
+          },
+          "queryKey": "HaloOutcomes",
+          "dataKey": "Outcomes",
+          "labelField": "buttonname",
+          "valueField": "id",
+          "showRefresh": true
+        },
+        "condition": {
+          "field": "HaloPSA.CloseResolvedTickets",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "hide"
+        }
+      },
+      {
+        "type": "switch",
         "name": "HaloPSA.LinkTicketsToUsers",
         "label": "Link Tickets to affected Users",
         "helperText": "Raises one ticket per affected user and links it to the matching HaloPSA contact (by Azure Object ID, then email/login). No match falls back to the client's General User, with the UPN in the ticket body.",
@@ -473,6 +553,109 @@
           "field": "HaloPSA.TicketType",
           "compareType": "hasValue",
           "action": "hide"
+        }
+      }
+    ],
+    "mappingRequired": true,
+    "autoMapSyncApi": true
+  },
+  {
+    "name": "Syncro",
+    "id": "Syncro",
+    "type": "Syncro",
+    "cat": "Ticketing",
+    "logo": "/assets/integrations/syncro.svg",
+    "logoDark": "/assets/integrations/syncro_dark.svg",
+    "hidden": true,
+    "forceSyncButton": false,
+    "description": "Enable the Syncro integration to send alerts to your ticketing system.",
+    "helpText": "This integration raises a Syncro ticket for every alert configured to deliver to a PSA, against the Syncro customer each tenant is mapped to. Enter the subdomain of your Syncro instance and an API key from a user that can read customers and create tickets.",
+    "links": [
+      {
+        "name": "Syncro API Documentation",
+        "url": "https://api-docs.syncromsp.com/"
+      }
+    ],
+    "SettingOptions": [
+      {
+        "type": "switch",
+        "name": "Syncro.Enabled",
+        "label": "Enable Integration"
+      },
+      {
+        "type": "textField",
+        "name": "Syncro.Subdomain",
+        "label": "Syncro Subdomain",
+        "placeholder": "Enter your Syncro subdomain, e.g. yourcompany for yourcompany.syncromsp.com",
+        "helperText": "The first part of your Syncro URL. A full URL pasted here is reduced to the subdomain.",
+        "required": true,
+        "condition": {
+          "field": "Syncro.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "password",
+        "name": "Syncro.APIKey",
+        "label": "Syncro API Key",
+        "placeholder": "Enter your Syncro API key. Leave blank to keep your current key.",
+        "helperText": "Created under Admin > API > API Tokens in Syncro. The token's user needs the Customers - List/Search and Tickets - Create permissions.",
+        "required": true,
+        "condition": {
+          "field": "Syncro.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "autoComplete",
+        "name": "Syncro.DefaultPriority",
+        "label": "Syncro Default Priority",
+        "placeholder": "Select a priority, leave blank for Syncro's default",
+        "helperText": "Optional. Sets the priority on every CIPP-generated ticket unless an alert sets its own. Leave blank to let Syncro apply its default (Normal).",
+        "fullRow": true,
+        "multiple": false,
+        "creatable": false,
+        "options": [
+          { "label": "0 Urgent", "value": "0 Urgent" },
+          { "label": "1 High", "value": "1 High" },
+          { "label": "2 Normal", "value": "2 Normal" },
+          { "label": "3 Low", "value": "3 Low" }
+        ],
+        "condition": {
+          "field": "Syncro.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "Syncro.ProblemType",
+        "label": "Syncro Problem Type",
+        "placeholder": "Enter a problem type exactly as it appears in Syncro, leave blank for none",
+        "helperText": "Optional. Stamped on every CIPP-generated ticket. Must match an existing Issue Type in Syncro exactly.",
+        "condition": {
+          "field": "Syncro.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "Syncro.TicketStatus",
+        "label": "Syncro Initial Status",
+        "placeholder": "Enter a ticket status exactly as it appears in Syncro, leave blank for New",
+        "helperText": "Optional. The status new tickets are created with. Must match an existing ticket status in Syncro exactly.",
+        "condition": {
+          "field": "Syncro.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
         }
       }
     ],
@@ -488,7 +671,7 @@
     "logoDark": "/assets/integrations/ninjaone_dark.png",
     "forceSyncButton": true,
     "description": "Enable the NinjaOne integration to sync documentation and monitor device compliance.",
-    "helpText": "This integration allows you to populate custom fields with Tenant information, monitor device compliance state, document other items and generate relationships inside NinjaOne.",
+    "helpText": "This integration allows you to populate custom fields with Tenant information, monitor device compliance state, document other items and generate relationships inside NinjaOne. Credential sync creates its Secure device custom fields automatically; they can be remapped on the Field Mapping tab.",
     "links": [
       {
         "name": "NinjaOne Documentation",
@@ -575,6 +758,30 @@
       },
       {
         "type": "switch",
+        "name": "NinjaOne.IncludeLAPS",
+        "label": "Sync Windows LAPS passwords to NinjaOne",
+        "helperText": "Individual tenants can be excluded from password data on the Tenant Mapping tab.",
+        "condition": {
+          "field": "NinjaOne.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "switch",
+        "name": "NinjaOne.IncludeBitLocker",
+        "label": "Sync BitLocker recovery keys to NinjaOne",
+        "helperText": "Individual tenants can be excluded from password data on the Tenant Mapping tab.",
+        "condition": {
+          "field": "NinjaOne.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "switch",
         "name": "NinjaOne.CveSyncEnabled",
         "label": "Enable Automated CVE Sync",
         "condition": {
@@ -595,6 +802,141 @@
           "compareType": "is",
           "compareValue": true
         }
+      },
+      {
+        "type": "switch",
+        "name": "NinjaOne.TicketingEnabled",
+        "label": "Enable Ticketing",
+        "helperText": "Raises CIPP alert tickets in NinjaOne Ticketing for mapped tenants. Needs Ticketing enabled on the instance and the management scope on the API client. Keep only one ticketing integration enabled.",
+        "condition": {
+          "field": "NinjaOne.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "autoComplete",
+        "name": "NinjaOne.TicketForm",
+        "label": "NinjaOne Ticket Form",
+        "placeholder": "Select the ticket form for CIPP tickets",
+        "fullRow": true,
+        "multiple": false,
+        "api": {
+          "url": "/api/ExecExtensionMapping",
+          "data": {
+            "List": "NinjaOneTicketFields"
+          },
+          "queryKey": "NinjaOneTicketForms",
+          "dataKey": "Forms",
+          "labelField": "name",
+          "valueField": "id",
+          "showRefresh": true
+        },
+        "condition": {
+          "field": "NinjaOne.TicketingEnabled",
+          "compareType": "is",
+          "compareValue": true
+        }
+      },
+      {
+        "type": "autoComplete",
+        "name": "NinjaOne.TicketStatus",
+        "label": "NinjaOne Ticket Status",
+        "placeholder": "Select a status, leave blank for New",
+        "fullRow": true,
+        "multiple": false,
+        "api": {
+          "url": "/api/ExecExtensionMapping",
+          "data": {
+            "List": "NinjaOneTicketFields"
+          },
+          "queryKey": "NinjaOneTicketStatuses",
+          "dataKey": "Statuses",
+          "labelField": "displayName",
+          "valueField": "statusId",
+          "showRefresh": true
+        },
+        "condition": {
+          "field": "NinjaOne.TicketingEnabled",
+          "compareType": "is",
+          "compareValue": true
+        }
+      },
+      {
+        "type": "autoComplete",
+        "name": "NinjaOne.TicketPriority",
+        "label": "NinjaOne Ticket Priority",
+        "placeholder": "Select a priority, leave blank for none",
+        "fullRow": true,
+        "multiple": false,
+        "options": [
+          {
+            "label": "None",
+            "value": "NONE"
+          },
+          {
+            "label": "Low",
+            "value": "LOW"
+          },
+          {
+            "label": "Medium",
+            "value": "MEDIUM"
+          },
+          {
+            "label": "High",
+            "value": "HIGH"
+          }
+        ],
+        "condition": {
+          "field": "NinjaOne.TicketingEnabled",
+          "compareType": "is",
+          "compareValue": true
+        }
+      },
+      {
+        "type": "switch",
+        "name": "NinjaOne.LinkTicketsToUsers",
+        "label": "Link Tickets to affected Users",
+        "helperText": "Sets the ticket requester to the organisation's end user or contact whose email matches the affected user. Unmatched users are noted in the ticket and it is raised without a requester.",
+        "condition": {
+          "field": "NinjaOne.TicketingEnabled",
+          "compareType": "is",
+          "compareValue": true
+        }
+      },
+      {
+        "type": "switch",
+        "name": "NinjaOne.ConsolidateTickets",
+        "label": "Consolidate Tickets",
+        "helperText": "Adds repeat alerts (same title) as a comment on the existing open ticket instead of raising a new one.",
+        "condition": {
+          "field": "NinjaOne.TicketingEnabled",
+          "compareType": "is",
+          "compareValue": true
+        }
+      },
+      {
+        "type": "switch",
+        "name": "NinjaOne.CloseResolvedTickets",
+        "label": "Close tickets when the alert clears",
+        "helperText": "When an alert stops finding anything on two runs in a row, CIPP adds a comment to its open ticket and sets it to Resolved. Tickets someone already resolved or closed are left alone.",
+        "condition": {
+          "field": "NinjaOne.ConsolidateTickets",
+          "compareType": "is",
+          "compareValue": true
+        }
+      },
+      {
+        "type": "LocaleSelect",
+        "name": "NinjaOne.Locale",
+        "label": "Date and number format (default English (United Kingdom))",
+        "condition": {
+          "field": "NinjaOne.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
       }
     ],
     "mappingRequired": true,
@@ -611,7 +953,7 @@
     "logoDark": "/assets/integrations/hudu_dark.png",
     "forceSyncButton": true,
     "description": "Enable the Hudu integration to sync documentation",
-    "helpText": "This integration allows you to populate custom asset layouts with Tenant information, monitor device compliance state, document other items and generate relationships inside Hudu.",
+    "helpText": "This integration allows you to populate custom asset layouts with Tenant information, monitor device compliance state, document other items and generate relationships inside Hudu. The Hudu API key must have Password Access enabled to synchronize confidential credential fields.",
     "links": [
       {
         "name": "Hudu Documentation",
@@ -673,6 +1015,30 @@
         }
       },
       {
+        "type": "switch",
+        "name": "Hudu.IncludeLAPS",
+        "label": "Sync Windows LAPS passwords to Hudu",
+        "helperText": "Individual tenants can be excluded from password data on the Tenant Mapping tab.",
+        "condition": {
+          "field": "Hudu.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "switch",
+        "name": "Hudu.IncludeBitLocker",
+        "label": "Sync BitLocker recovery keys to Hudu",
+        "helperText": "Individual tenants can be excluded from password data on the Tenant Mapping tab.",
+        "condition": {
+          "field": "Hudu.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
         "type": "textField",
         "name": "Hudu.ExcludeSerials",
         "label": "Exclude device serials (comma separated)",
@@ -709,6 +1075,50 @@
         "type": "switch",
         "name": "Hudu.HideEmptyRoles",
         "label": "Hide Empty Roles in Magic Dash",
+        "condition": {
+          "field": "Hudu.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "switch",
+        "name": "Hudu.ShowLicenseFullWarning",
+        "label": "Warn in Magic Dash when a license is fully assigned",
+        "condition": {
+          "field": "Hudu.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "switch",
+        "name": "Hudu.ShowLicenseNearFullWarning",
+        "label": "Warn in Magic Dash when a license is nearly full (90% or more)",
+        "condition": {
+          "field": "Hudu.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "switch",
+        "name": "Hudu.ShowGlobalAdminCountWarning",
+        "label": "Warn in Magic Dash when 5 or more accounts hold Global Administrator",
+        "condition": {
+          "field": "Hudu.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "LocaleSelect",
+        "name": "Hudu.Locale",
+        "label": "Date and number format (default English (United Kingdom))",
         "condition": {
           "field": "Hudu.Enabled",
           "compareType": "is",
@@ -775,6 +1185,7 @@
     ],
     "mappingRequired": true,
     "fieldMapping": true,
+    "autoMapSyncApi": true,
     "showSyncButton": true
   },
   {
@@ -1075,11 +1486,200 @@
     "mappingRequired": false
   },
   {
+    "name": "External CSP",
+    "id": "ExternalCSP",
+    "type": "ExternalCSP",
+    "cat": "CSP",
+    "featureFlag": "ExternalCSP",
+    "beta": true,
+    "logo": "/assets/integrations/external-csp.svg",
+    "logoDark": "/assets/integrations/external-csp_dark.svg",
+    "description": "Connect any CSP distributor that implements the CIPP External CSP API to manage licensing from CIPP.",
+    "helpText": "This integration lets you buy, change and cancel CSP licences from CIPP through any distributor that implements the CIPP External CSP API. Your distributor provides the URLs and API key below. CIPP authenticates with an API key header, bearer token, basic auth or custom headers, whichever your distributor requires, and identifies each customer by their Microsoft tenant ID. External CSP cannot be enabled at the same time as Sherweb. CyberDrain does not support an individual distributor's integration unless that distributor holds a support contract with CyberDrain, so contact your distributor first if something does not work.",
+    "mappingRequired": false,
+    "links": [
+      {
+        "name": "External CSP API specification",
+        "url": "https://docs.cipp.app/user-documentation/cipp/integrations/external-csp"
+      }
+    ],
+    "SettingOptions": [
+      {
+        "type": "switch",
+        "name": "ExternalCSP.Enabled",
+        "label": "Enable Integration"
+      },
+      {
+        "type": "autoComplete",
+        "name": "ExternalCSP.AuthType",
+        "label": "Authentication",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "API Key Header",
+            "value": "ApiKey"
+          },
+          {
+            "label": "Bearer Token",
+            "value": "Bearer"
+          },
+          {
+            "label": "Basic Auth",
+            "value": "Basic"
+          },
+          {
+            "label": "Custom Headers (JSON)",
+            "value": "CustomHeaders"
+          }
+        ],
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.AuthHeaderName",
+        "label": "API Key Header Name",
+        "placeholder": "x-api-key",
+        "condition": {
+          "field": "ExternalCSP.AuthType.value",
+          "compareType": "is",
+          "compareValue": "ApiKey"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.AuthUsername",
+        "label": "Basic Auth Username",
+        "placeholder": "Enter the username issued by your CSP provider",
+        "condition": {
+          "field": "ExternalCSP.AuthType.value",
+          "compareType": "is",
+          "compareValue": "Basic"
+        }
+      },
+      {
+        "type": "password",
+        "name": "ExternalCSP.APIKey",
+        "label": "Authentication Secret",
+        "placeholder": "API key value, bearer token, basic auth password, or custom headers JSON such as {\"x-api-key\":\"value\"}",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.TestUrl",
+        "label": "Test URL (GET)",
+        "placeholder": "https://",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.CatalogUrl",
+        "label": "Catalog URL (GET)",
+        "placeholder": "https://",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.SubscriptionsUrl",
+        "label": "Subscriptions URL (GET)",
+        "placeholder": "https://",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.OrderUrl",
+        "label": "New Order URL (POST)",
+        "placeholder": "https://",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.QuantityUrl",
+        "label": "Quantity Change URL (POST)",
+        "placeholder": "https://",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "textField",
+        "name": "ExternalCSP.CancelUrl",
+        "label": "Cancel URL (POST)",
+        "placeholder": "https://",
+        "required": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      },
+      {
+        "type": "autoComplete",
+        "name": "ExternalCSP.AllowedCustomRoles",
+        "label": "Select CIPP roles that are allowed to purchase licenses",
+        "api": {
+          "url": "/api/ListCustomRole",
+          "queryKey": "CustomRoles",
+          "labelField": "RoleName",
+          "valueField": "RoleName"
+        },
+        "multiple": true,
+        "condition": {
+          "field": "ExternalCSP.Enabled",
+          "compareType": "is",
+          "compareValue": true,
+          "action": "disable"
+        }
+      }
+    ]
+  },
+  {
     "name": "ConnectWise PSA",
     "id": "ConnectWisePSA",
     "type": "ConnectWisePSA",
     "cat": "Ticketing",
     "logo": "/assets/integrations/connectwise.png",
+    "logoNeedsLightBacking": true,
     "comingSoon": true,
     "description": "Enable the ConnectWise PSA integration to send alerts to your ticketing system.",
     "mappingRequired": false
@@ -1090,6 +1690,7 @@
     "type": "AutotaskPSA",
     "cat": "Ticketing",
     "logo": "/assets/integrations/autotask.png",
+    "logoNeedsLightBacking": true,
     "comingSoon": true,
     "description": "Enable the Autotask PSA integration to send alerts to your ticketing system.",
     "mappingRequired": false
@@ -1100,6 +1701,7 @@
     "type": "KaseyaBMS",
     "cat": "Ticketing",
     "logo": "/assets/integrations/kaseya.svg",
+    "logoNeedsLightBacking": true,
     "comingSoon": true,
     "description": "Enable the Kaseya BMS integration to send alerts to your ticketing system.",
     "mappingRequired": false

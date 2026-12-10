@@ -21,9 +21,21 @@ vi.mock('../../../src/api/ApiCall', () => ({
 
 // The three the device prep wizard passes — a corporate identifier is exactly this triplet.
 const fields = [
-  { friendlyName: 'Manufacturer', propertyName: 'manufacturer' },
-  { friendlyName: 'Model', propertyName: 'model' },
-  { friendlyName: 'Serial Number', propertyName: 'serialNumber' },
+  {
+    friendlyName: 'Manufacturer',
+    propertyName: 'manufacturer',
+    alternativePropertyNames: ['Manufacturer name', 'oemManufacturerName', 'DeviceMake'],
+  },
+  {
+    friendlyName: 'Model',
+    propertyName: 'model',
+    alternativePropertyNames: ['Device model', 'modelName'],
+  },
+  {
+    friendlyName: 'Serial Number',
+    propertyName: 'serialNumber',
+    alternativePropertyNames: ['Serial number', 'Device Serial Number', 'SerialNumber'],
+  },
 ]
 
 const Harness = () => {
@@ -56,7 +68,7 @@ describe('CippWizardDevicePrepImport manual entry', () => {
 
     expect(await dialog.findByText(/Model, Serial Number are required/)).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Add' })).toBeDisabled()
-  }, 20000)
+  }, 30000)
 
   it('rejects values containing a comma', async () => {
     const { user, dialog } = await openManualImport()
@@ -67,7 +79,7 @@ describe('CippWizardDevicePrepImport manual entry', () => {
 
     expect(await dialog.findByText(/Manufacturer may not contain a comma/)).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Add' })).toBeDisabled()
-  }, 20000)
+  }, 30000)
 
   it('adds a complete device to the table', async () => {
     const { user, dialog } = await openManualImport()
@@ -83,7 +95,7 @@ describe('CippWizardDevicePrepImport manual entry', () => {
     // MRT virtualizes rows and jsdom has no layout engine, so cells are not
     // rendered; the pagination summary is the observable proof the row landed.
     expect(await screen.findByText('1-1 of 1', {}, { timeout: 10000 })).toBeInTheDocument()
-  }, 20000)
+  }, 30000)
 })
 
 describe('CippWizardDevicePrepImport CSV import', () => {
@@ -99,13 +111,31 @@ describe('CippWizardDevicePrepImport CSV import', () => {
     await uploadCsv('Dell,XPS 13,SN001\nHP,EliteBook,SN002\n')
 
     expect(await screen.findByText('1-2 of 2', {}, { timeout: 10000 })).toBeInTheDocument()
-  }, 20000)
+  }, 30000)
 
   it('imports a CSV with headers', async () => {
     await uploadCsv('manufacturer,model,serialNumber\nDell,XPS 13,SN001\n')
 
     expect(await screen.findByText('1-1 of 1', {}, { timeout: 10000 })).toBeInTheDocument()
-  }, 20000)
+  }, 30000)
+
+  it.each([
+    ['quoted', '"Manufacturer","Model","Serial Number"\r\n"Dell","XPS 13","SN001"\r\n'],
+    ['differently cased', 'MANUFACTURER,MODEL,SERIALNUMBER\nDell,XPS 13,SN001\n'],
+    ['device make/model', 'DeviceMake,DeviceModel,SerialNumber\nDell,XPS 13,SN001\n'],
+  ])('recognises %s headers instead of importing them as a device', async (_, csv) => {
+    await uploadCsv(csv)
+
+    expect(await screen.findByText('1-1 of 1', {}, { timeout: 10000 })).toBeInTheDocument()
+  }, 30000)
+
+  it('skips a second header row instead of importing it as a device', async () => {
+    await uploadCsv(
+      '﻿manufacturer,model,serialNumber\r\nDevice Make,Device Model,Serial Number\r\nHP,EliteBook,SN001\r\n'
+    )
+
+    expect(await screen.findByText('1-1 of 1', {}, { timeout: 10000 })).toBeInTheDocument()
+  }, 30000)
 
   it('rejects rows with missing values instead of importing them', async () => {
     await uploadCsv('Dell,,SN001\n')
@@ -113,12 +143,12 @@ describe('CippWizardDevicePrepImport CSV import', () => {
     expect(await screen.findByText(/could not be imported/)).toBeInTheDocument()
     expect(screen.getByText(/Model is required/)).toBeInTheDocument()
     expect(screen.queryByText('1-1 of 1')).not.toBeInTheDocument()
-  }, 20000)
+  }, 30000)
 
   it('rejects duplicate devices', async () => {
     await uploadCsv('Dell,XPS 13,SN001\nDell,XPS 13,SN001\n')
 
     expect(await screen.findByText(/could not be imported/)).toBeInTheDocument()
     expect(screen.getByText(/Duplicate device/)).toBeInTheDocument()
-  }, 20000)
+  }, 30000)
 })

@@ -1,14 +1,19 @@
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Box,
   Button,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  Typography,
   useMediaQuery,
 } from '@mui/material'
 import { Stack } from '@mui/system'
 import { CippApiResults } from './CippApiResults'
+import { CippIcons } from '../../utils/icon-registry'
 import { ApiGetCall, ApiPostCall } from '../../api/ApiCall'
 import React, { useEffect, useState, useRef } from 'react'
 import { useRouter } from 'next/router'
@@ -19,12 +24,32 @@ import { CippFormCondition } from './CippFormCondition'
 import {
   getNestedValue as getRowPath,
   getRowTenant,
+  withRowTenant,
 } from '../../utils/resolve-row-templates'
+import { tenantScope } from '../../utils/tenant-selection'
 import {
   extractCsvColumnValues,
   mergeCsvFormFields,
   normalizeAutoCompleteValues,
 } from '../../utils/csv-field-values'
+
+const BULK_LABEL_KEYS = [
+  'displayName',
+  'DisplayName',
+  'Displayname',
+  'userPrincipalName',
+  'UPN',
+  'name',
+  'Name',
+  'templateName',
+  'TemplateName',
+  'title',
+  'Title',
+  'applicationName',
+  'productName',
+  'RoleName',
+  'mail',
+]
 
 export const CippApiDialog = (props) => {
   const {
@@ -42,6 +67,8 @@ export const CippApiDialog = (props) => {
     // open - the custom variables page uses it to default a variable's type from how the same name
     // is typed elsewhere. Omitted, the dialog owns its form exactly as before.
     formHook: externalFormHook,
+    // Selected rows the table's current search or filter hides; listed first in a bulk confirmation.
+    hiddenRows,
     ...other
   } = props
   const router = useRouter()
@@ -49,6 +76,8 @@ export const CippApiDialog = (props) => {
   const [addedFieldData, setAddedFieldData] = useState({})
   const [partialResults, setPartialResults] = useState([])
   const [isFormSubmitted, setIsFormSubmitted] = useState(false)
+  // null until toggled, so the list follows whether any selected row is hidden
+  const [bulkListOpen, setBulkListOpen] = useState(null)
   const mdDown = useMediaQuery((theme) => theme.breakpoints.down('md'))
 
   if (mdDown) {
@@ -84,9 +113,9 @@ export const CippApiDialog = (props) => {
     urlFromData: true,
     relatedQueryKeys: relatedQueryKeys ?? api.relatedQueryKeys ?? title,
     bulkRequest: api.multiPost === false,
-    onResult: (result) => {
+    onResult: (result, meta) => {
       setPartialResults((prev) => [...prev, result])
-      api?.onSuccess?.(result)
+      if (!meta?.failed) api?.onSuccess?.(result)
     },
   })
 
@@ -94,9 +123,9 @@ export const CippApiDialog = (props) => {
     ...getRequestInfo,
     relatedQueryKeys: relatedQueryKeys ?? api.relatedQueryKeys ?? title,
     bulkRequest: api.multiPost === false,
-    onResult: (result) => {
+    onResult: (result, meta) => {
       setPartialResults((prev) => [...prev, result])
-      api?.onSuccess?.(result)
+      if (!meta?.failed) api?.onSuccess?.(result)
     },
   })
 
@@ -149,8 +178,10 @@ export const CippApiDialog = (props) => {
 
   const tenantFilter = useSettings().currentTenant
 
-  const handleActionClick = (row, action, formData) => {
+  const handleActionClick = (row, action, rawFormData) => {
     setIsFormSubmitted(true)
+    // The typed-confirmation field only gates the submit button; it never reaches the API.
+    const { __confirmPhrase, ...formData } = rawFormData ?? {}
     const resolvedFormData = mergeCsvFormFields(formData, fields)
     let finalData = {}
     let isBulkRequest = false
@@ -175,7 +206,7 @@ export const CippApiDialog = (props) => {
         if (Array.isArray(row)) {
           const arrayData = row.map((singleRow) => {
             const commonData = {
-              tenantFilter: getRowTenant(singleRow, tenantFilter),
+              ...tenantScope(getRowTenant(singleRow, tenantFilter)),
               ...resolvedFormData,
               ...addedFieldData,
             }
@@ -211,7 +242,7 @@ export const CippApiDialog = (props) => {
 
       // SINGLE ROW CASE
       const commonData = {
-        tenantFilter: getRowTenant(row, tenantFilter),
+        ...tenantScope(getRowTenant(row, tenantFilter)),
         ...resolvedFormData,
         ...addedFieldData,
       }
@@ -285,23 +316,13 @@ export const CippApiDialog = (props) => {
     }
   }, [createDialog.open, api?.setDefaultValues])
 
-  const escapeHtml = (text) => {
-    if (typeof text !== 'string') return text
-    const div = document.createElement('div')
-    div.textContent = text
-    return div.innerHTML
-  }
-
+  // Values land in React text nodes, which escape on render; pre-escaping shows &amp; to the user.
   const getRawNestedValue = (obj, path) => {
     return path
       .split('.')
       .reduce((acc, key) => (acc && acc[key] !== undefined ? acc[key] : undefined), obj)
   }
-
-  const getNestedValue = (obj, path) => {
-    const value = getRawNestedValue(obj, path)
-    return typeof value === 'string' ? escapeHtml(value) : value
-  }
+  const getNestedValue = getRawNestedValue
 
   // Handle link actions - opens the link when dialog opens, using ref to prevent duplicates
   useEffect(() => {
@@ -313,14 +334,23 @@ export const CippApiDialog = (props) => {
       !linkOpenedRef.current
     ) {
       linkOpenedRef.current = true
-      const linkWithData = api.link.replace(
-        /\[([^\]]+)\]/g,
-        (_, key) => getRawNestedValue(row, key) || `[${key}]`
-      )
-      if (linkWithData.startsWith('/') && !api?.external) {
-        router.push(linkWithData, undefined, { shallow: true })
+      const placeholder = /\[([^\]]+)\]/g
+      const hasValue = (value) => value !== undefined && value !== null && value !== ''
+      if (api.link.startsWith('/') && !api?.external) {
+        // Internal routes only ever substitute ids and query values, so encode them: the row
+        // is tenant data and must not be able to inject path segments or a second origin.
+        const internalLink = api.link.replace(placeholder, (_, key) => {
+          const value = getRawNestedValue(row, key)
+          return hasValue(value) ? encodeURIComponent(String(value)) : `[${key}]`
+        })
+        router.push(withRowTenant(internalLink, row, tenantFilter), undefined, { shallow: true })
       } else {
-        window.open(linkWithData, api.target || '_blank')
+        // External links may substitute a whole URL (e.g. [webUrl]) and are left as-is.
+        const externalLink = api.link.replace(placeholder, (_, key) => {
+          const value = getRawNestedValue(row, key)
+          return hasValue(value) ? value : `[${key}]`
+        })
+        window.open(externalLink, api.target || '_blank')
       }
       createDialog.handleClose()
     }
@@ -343,19 +373,38 @@ export const CippApiDialog = (props) => {
   const handleClose = () => {
     createDialog.handleClose()
     setPartialResults([])
+    setBulkListOpen(null)
   }
 
+  // Bulk: a placeholder shared by every selected row keeps its value, unless that would leave
+  // no placeholder showing the selection count.
+  const bulkReplace = (text) => {
+    const countPhrase = `the ${row.length} selected rows`
+    const sharedValue = (key) => {
+      const values = new Set(row.map((r) => getNestedValue(r, key)))
+      const [value] = values
+      return values.size === 1 ? value : undefined
+    }
+    const keys = [...text.matchAll(/\[([^\]]+)\]/g)].map((m) => m[1])
+    if (keys.every((key) => sharedValue(key))) return text.replace(/\[([^\]]+)\]/g, countPhrase)
+    return text.replace(/\[([^\]]+)\]/g, (_, key) => sharedValue(key) || countPhrase)
+  }
+
+  // confirmText may be a function of the row / selected rows; its result is interpolated as usual.
+  const rawConfirmText =
+    typeof api?.confirmText === 'function' ? api.confirmText(row) : api?.confirmText
+
   let confirmText
-  if (typeof api?.confirmText === 'string') {
+  if (typeof rawConfirmText === 'string') {
     if (!Array.isArray(row)) {
-      confirmText = api.confirmText.replace(
+      confirmText = rawConfirmText.replace(
         /\[([^\]]+)\]/g,
         (_, key) => getNestedValue(row, key) || `[${key}]`
       )
     } else if (row.length > 1) {
-      confirmText = api.confirmText.replace(/\[([^\]]+)\]/g, `the ${row.length} selected rows`)
+      confirmText = bulkReplace(rawConfirmText)
     } else if (row.length === 1) {
-      confirmText = api.confirmText.replace(
+      confirmText = rawConfirmText.replace(
         /\[([^\]]+)\]/g,
         (_, key) => getNestedValue(row[0], key) || `[${key}]`
       )
@@ -366,13 +415,13 @@ export const CippApiDialog = (props) => {
       if (typeof element === 'string') {
         if (Array.isArray(row)) {
           return row.length > 1
-            ? element.replace(/\[([^\]]+)\]/g, `the ${row.length} selected rows`)
+            ? bulkReplace(element)
             : element.replace(
                 /\[([^\]]+)\]/g,
                 (_, key) => getNestedValue(row[0], key) || `[${key}]`
-              )
+              );
         }
-        return element.replace(/\[([^\]]+)\]/g, (_, key) => getNestedValue(row, key) || `[${key}]`)
+        return element.replace(/\[([^\]]+)\]/g, (_, key) => getNestedValue(row, key) || `[${key}]`);
       }
       if (React.isValidElement(element)) {
         const newChildren = React.Children.map(element.props.children, replaceTextInElement)
@@ -380,7 +429,104 @@ export const CippApiDialog = (props) => {
       }
       return element
     }
-    confirmText = replaceTextInElement(api?.confirmText)
+    confirmText = replaceTextInElement(rawConfirmText)
+  }
+
+  // Optional typed confirmation: api.confirmPhrase is a string (with [field] interpolation from
+  // the row) or a function of the row / selected rows returning the phrase, or null/'' to skip.
+  // While set, the Confirm button stays disabled until the user types the phrase exactly.
+  let confirmPhrase = null
+  if (api?.confirmPhrase) {
+    if (typeof api.confirmPhrase === 'function') {
+      confirmPhrase = api.confirmPhrase(row)
+    } else if (Array.isArray(row)) {
+      confirmPhrase =
+        row.length > 1
+          ? `CONFIRM ${row.length} ITEMS`
+          : api.confirmPhrase.replace(/\[([^\]]+)\]/g, (_, key) => getNestedValue(row[0], key) || '')
+    } else {
+      confirmPhrase = api.confirmPhrase.replace(
+        /\[([^\]]+)\]/g,
+        (_, key) => getNestedValue(row, key) || ''
+      )
+    }
+    if (typeof confirmPhrase !== 'string' || confirmPhrase.trim() === '') confirmPhrase = null
+  }
+
+  // Bulk confirmations name every selected row so nothing is acted on unseen.
+  let bulkRowList = null
+  if (Array.isArray(row) && row.length > 1) {
+    const usable = (value) =>
+      value !== undefined && value !== null && value !== '' && typeof value !== 'object'
+    // The confirm text's placeholders describe the row best, so their values are joined first.
+    const placeholderKeys =
+      typeof rawConfirmText === 'string'
+        ? [...new Set([...rawConfirmText.matchAll(/\[([^\]]+)\]/g)].map((m) => m[1]))]
+        : []
+    const fallbackKeys = [
+      ...BULK_LABEL_KEYS,
+      // then the fields the action posts, which identify the row it acts on
+      ...Object.values(api?.data ?? {}).filter((v) => typeof v === 'string' && !v.startsWith('!')),
+      'id',
+    ]
+    const placeholderLabel = (r) => {
+      const parts = placeholderKeys.map((key) => getNestedValue(r, key)).filter(usable)
+      return parts.length ? [...new Set(parts.map(String))].join(' · ') : null
+    }
+    const fallbackLabel = (r) => {
+      const value = fallbackKeys.map((key) => getNestedValue(r, key)).find(usable)
+      return value === undefined ? null : String(value)
+    }
+    const isHidden = (r) => Boolean(hiddenRows?.has(r))
+    const ordered = [...row.filter(isHidden), ...row.filter((r) => !isHidden(r))]
+    const hiddenCount = ordered.filter(isHidden).length
+    const byPlaceholder = ordered.map(placeholderLabel)
+    // Placeholders that leave a row unnamed or two rows alike can't tell rows apart.
+    const labels =
+      byPlaceholder.every(Boolean) && new Set(byPlaceholder).size === byPlaceholder.length
+        ? byPlaceholder
+        : ordered.map(fallbackLabel)
+    // Without a name for every row a partial list misleads, so only the counts show.
+    const canName = labels.every(Boolean)
+    const listOpen = bulkListOpen ?? hiddenCount > 0
+    const summary = (
+      <Typography variant="body2" sx={{ fontWeight: 500 }}>
+        {row.length} selected
+        {hiddenCount > 0 && (
+          <Box component="span" sx={{ color: 'warning.main' }}>
+            , {hiddenCount} hidden by the current search or filter
+          </Box>
+        )}
+      </Typography>
+    )
+    bulkRowList = canName ? (
+      <Accordion
+        disableGutters
+        variant="outlined"
+        expanded={listOpen}
+        onChange={(_, expanded) => setBulkListOpen(expanded)}
+        slotProps={{ transition: { unmountOnExit: true } }}
+      >
+        <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>{summary}</AccordionSummary>
+        <AccordionDetails sx={{ pt: 0 }}>
+          <Box component="ul" sx={{ m: 0, pl: 2.5, maxHeight: 240, overflowY: 'auto' }}>
+            {ordered.map((r, index) => (
+              <Typography component="li" variant="body2" key={index}>
+                {labels[index]}
+                {isHidden(r) && (
+                  <Box component="span" sx={{ color: 'warning.main' }}>
+                    {' '}
+                    (hidden)
+                  </Box>
+                )}
+              </Typography>
+            ))}
+          </Box>
+        </AccordionDetails>
+      </Accordion>
+    ) : (
+      summary
+    )
   }
 
   return (
@@ -390,7 +536,11 @@ export const CippApiDialog = (props) => {
           <form onSubmit={formHook.handleSubmit(onSubmit)}>
             <DialogTitle>{title}</DialogTitle>
             <DialogContent>
-              <Stack spacing={2}>{confirmText}</Stack>
+              <Stack spacing={2}>
+                {/* wrapped so Stack spacing applies: it styles element children, not bare text */}
+                {confirmText && <Box>{confirmText}</Box>}
+                {bulkRowList}
+              </Stack>
             </DialogContent>
             <DialogContent>
               <Stack spacing={2}>
@@ -503,6 +653,22 @@ export const CippApiDialog = (props) => {
                 )}
               </Stack>
             </DialogContent>
+            {confirmPhrase && (
+              <DialogContent>
+                <CippFormComponent
+                  type="textField"
+                  name="__confirmPhrase"
+                  label={`Type ${confirmPhrase} to confirm`}
+                  formControl={formHook}
+                  autoComplete="off"
+                  validators={{
+                    validate: (value) =>
+                      (value ?? '').trim() === confirmPhrase ||
+                      `Type ${confirmPhrase} exactly to enable Confirm`,
+                  }}
+                />
+              </DialogContent>
+            )}
             <DialogContent>
               <CippApiResults apiObject={{ ...selectedType, data: partialResults }} />
             </DialogContent>

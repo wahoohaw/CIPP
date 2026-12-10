@@ -13,6 +13,17 @@ describe('utilColumnsFromAPI', () => {
     expect(ids).toContain('department')
   })
 
+  it('types a Yes/No column from a row past the sample when the sample has no value', () => {
+    const data = Array.from({ length: 60 }, (_, index) => ({
+      MFARegistration: index === 55 ? false : null,
+    }))
+
+    const column = utilColumnsFromAPI(data).find((c) => c.id === 'MFARegistration')
+
+    expect(column.filterVariant).toBe('select')
+    expect(column.filterFn).toBe('booleanEquals')
+  })
+
   it('includes assigned license filter options found after the heuristic sample', () => {
     const businessPremiumSku = 'cbdc14ab-d96c-4c30-b9f4-6ada7cdc1d46'
     const data = Array.from({ length: 51 }, (_, index) => ({
@@ -29,6 +40,33 @@ describe('utilColumnsFromAPI', () => {
     })
   })
 
+  it('sorts object-array columns by item count but leaves string arrays alone', () => {
+    const data = [
+      { Members: [], proxyAddresses: ['SMTP:a@contoso.com'] },
+      { Members: [{ id: '1', displayName: 'Alice' }], proxyAddresses: ['SMTP:b@contoso.com'] },
+    ]
+    const columns = utilColumnsFromAPI(data)
+    expect(columns.find((c) => c.id === 'Members').sortingFn).toBe('arrayLength')
+    expect(columns.find((c) => c.id === 'proxyAddresses').sortingFn).toBeUndefined()
+  })
+
+  it('sizes date columns by the rendered date, not the Date text the formatter returns', () => {
+    // ListJITAdminRequests shape: unix-second window plus an ISO request time
+    const data = [
+      {
+        Reason: 'Patching',
+        StartDate: 1791590400,
+        EndDate: 1791676800,
+        RequestedAt: '2026-10-08T01:02:03.0000000Z',
+      },
+    ]
+    const columns = utilColumnsFromAPI(data)
+    const size = (id) => columns.find((column) => column.id === id).size
+
+    expect(size('EndDate')).toBe(size('StartDate'))
+    expect(size('RequestedAt')).toBeLessThan(250)
+  })
+
   it('generates columns for nested object properties', () => {
     const data = [
       { info: { city: 'Seattle', state: 'WA' }, name: 'Test' },
@@ -37,6 +75,28 @@ describe('utilColumnsFromAPI', () => {
     const ids = columns.map((c) => c.id)
     expect(ids).toContain('info.city')
     expect(ids).toContain('info.state')
+  })
+
+  it('shows tenant names in tenant columns only when a name map is given', () => {
+    const data = [
+      { Tenant: 'Contoso.onmicrosoft.com', Tenants: ['contoso.onmicrosoft.com', 'unknown.com'], mail: 'contoso.onmicrosoft.com' },
+    ]
+    const names = new Map([['contoso.onmicrosoft.com', 'Contoso Billing']])
+    const value = (columns, id) => columns.find((c) => c.id === id).accessorFn(data[0])
+
+    const named = utilColumnsFromAPI(data, names)
+    expect(value(named, 'Tenant')).toBe('Contoso Billing')
+    expect(value(named, 'Tenants')).toBe('Contoso Billing, unknown.com')
+    expect(value(named, 'mail')).toBe('contoso.onmicrosoft.com')
+    expect(value(utilColumnsFromAPI(data), 'Tenant')).toBe('Contoso.onmicrosoft.com')
+
+    const byId = [{ TenantId: 'AAAA-1111', tenantId: 'unknown-id' }]
+    const idColumns = utilColumnsFromAPI(byId, new Map([['aaaa-1111', 'Contoso Billing']]))
+    expect(idColumns.find((c) => c.id === 'TenantId').accessorFn(byId[0])).toBe('Contoso Billing')
+    expect(idColumns.find((c) => c.id === 'tenantId').accessorFn(byId[0])).toBe('unknown-id')
+
+    const picked = [{ Tenant: { label: 'contoso.onmicrosoft.com', value: 'contoso.onmicrosoft.com', type: 'Tenant' } }]
+    expect(utilColumnsFromAPI(picked, names)[0].accessorFn(picked[0])).toBe('Contoso Billing')
   })
 
   it('returns empty array for empty data', () => {

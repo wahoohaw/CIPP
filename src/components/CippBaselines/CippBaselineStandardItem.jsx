@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { CippIcons } from '../../utils/icon-registry'
 import {
   Accordion,
   AccordionDetails,
@@ -8,12 +9,13 @@ import {
   Chip,
   Divider,
   IconButton,
+  Menu,
+  MenuItem,
   Stack,
   Tooltip,
   Typography,
 } from '@mui/material'
 import { Grid } from '@mui/system'
-import { AutoFixHigh, Delete, ExpandMore } from '@mui/icons-material'
 import { useWatch } from 'react-hook-form'
 import CippFormComponent from '../CippComponents/CippFormComponent'
 import CippBaselineStandardSettings from './CippBaselineStandardSettings'
@@ -45,7 +47,7 @@ export const renderExpectedValue = (template, values) => {
     return template.replace(/%(\w+)%/g, (match, token) => {
       const value = resolveToken(token, values)
       return value === undefined ? match : value
-    })
+    });
   }
   if (Array.isArray(template)) {
     return template.map((item) => renderExpectedValue(item, values))
@@ -70,9 +72,15 @@ export const CippBaselineStandardItem = ({
   expanded,
   onToggle,
   onRemove,
+  onAddInstance,
+  onMove,
+  moveTargets = [],
+  // { onOpen(instanceKey, mode), blockedReason } when the standard can go to another saved baseline.
+  otherBaseline,
   instanceId,
   savedConfig,
 }) => {
+  const [moveAnchor, setMoveAnchor] = useState(null)
   // Multi-instance standards use 'Name#<id>' keys so each instance keeps its own config.
   // Legacy keys were positional counters; new ones are opaque ids - only number the
   // legacy ones, the id itself means nothing to a user.
@@ -100,11 +108,17 @@ export const CippBaselineStandardItem = ({
   // The license catalog loads as an async chunk; this re-renders once it lands so
   // the required-license chip shows friendly names instead of service plan codes.
   useM365Licenses()
-  const requiredLicenseNames = [
-    ...new Set(
-      (standard.requiredCapabilities ?? []).map(getServicePlanFriendlyName)
-    ),
-  ]
+  // Nested requiredCapabilities are AND-ed groups of any-of plans.
+  const requiredCapabilities = standard.requiredCapabilities ?? []
+  const requiredLicenseGroups = (
+    requiredCapabilities.some(Array.isArray)
+      ? requiredCapabilities
+      : [requiredCapabilities]
+  )
+    .map((group) =>
+      [...new Set(group.map(getServicePlanFriendlyName))].join(' or ')
+    )
+    .filter(Boolean)
 
   // Seed the action posture: saved configuration (editing an existing baseline) wins,
   // then the defaults for a freshly added standard - report only, never auto-remediate,
@@ -160,21 +174,22 @@ export const CippBaselineStandardItem = ({
       expanded={expanded}
       onChange={onToggle}
       disableGutters
-      // Collapsed details stay UNMOUNTED: with hundreds of standards loaded, mounting
-      // every settings form (and its api-driven autocompletes) at once makes the
-      // editor crawl. react-hook-form keeps the values when details unmount, and the
-      // stage serializer falls back to the saved config for never-expanded standards.
-      TransitionProps={{ unmountOnExit: true }}
       sx={{ '&:before': { display: 'none' }, borderRadius: '12px' }}
+      slotProps={{
+        transition: { unmountOnExit: true }
+      }}
     >
-      <AccordionSummary expandIcon={<ExpandMore />}>
+      <AccordionSummary expandIcon={<CippIcons.ExpandMore />}>
         <Stack
           direction="row"
           spacing={2}
-          alignItems="center"
-          justifyContent="space-between"
-          sx={{ width: '100%', pr: 1, minWidth: 0 }}
-        >
+          sx={{
+            alignItems: "center",
+            justifyContent: "space-between",
+            width: '100%',
+            pr: 1,
+            minWidth: 0
+          }}>
           <Box sx={{ minWidth: 0, flexGrow: 1, flexBasis: '30%' }}>
             <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
               {identityLabel
@@ -182,19 +197,22 @@ export const CippBaselineStandardItem = ({
                 : standard.label}
               {instanceNumber ? ` (instance ${instanceNumber})` : ''}
             </Typography>
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               {standard.cat}
             </Typography>
           </Box>
           <Stack
             direction="row"
             spacing={1}
-            alignItems="center"
-            flexWrap="wrap"
             useFlexGap
-            justifyContent="flex-end"
-            sx={{ minWidth: 0 }}
-          >
+            sx={{
+              alignItems: "center",
+              flexWrap: "wrap",
+              justifyContent: "flex-end",
+              minWidth: 0
+            }}>
             <Tooltip
               title={
                 remediateEnabled
@@ -248,6 +266,79 @@ export const CippBaselineStandardItem = ({
                 />
               </Tooltip>
             )}
+            {standard.multiple === true && onAddInstance && (
+              <Tooltip title={`Add another ${standard.label} to this stage`}>
+                <IconButton
+                  size="small"
+                  aria-label={`Add another ${standard.label}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onAddInstance(standard.name)
+                  }}
+                >
+                  <CippIcons.Add fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
+            {((onMove && moveTargets.length > 0) || otherBaseline) && (
+              <>
+                <Tooltip title="Move or copy...">
+                  <IconButton
+                    size="small"
+                    aria-label="Move or copy"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setMoveAnchor(event.currentTarget)
+                    }}
+                  >
+                    <CippIcons.SwapHoriz fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+                {/* The menu portals out but still bubbles through the summary, which would toggle the accordion. */}
+                <Menu
+                  anchorEl={moveAnchor}
+                  open={Boolean(moveAnchor)}
+                  onClose={() => setMoveAnchor(null)}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {(onMove ? moveTargets : []).map((target) => (
+                    <MenuItem
+                      key={target.index}
+                      disabled={target.disabled}
+                      onClick={() => {
+                        setMoveAnchor(null)
+                        onMove(fieldBase, target.index)
+                      }}
+                    >
+                      {target.disabled
+                        ? `${target.label} (already in this stage)`
+                        : target.label}
+                    </MenuItem>
+                  ))}
+                  {otherBaseline && onMove && moveTargets.length > 0 && <Divider />}
+                  {otherBaseline &&
+                    [
+                      { mode: 'move', label: 'Move to another baseline...' },
+                      { mode: 'copy', label: 'Copy to another baseline...' },
+                    ].map(({ mode, label }) => (
+                      // A disabled item ignores the pointer, so the span carries the tooltip.
+                      <Tooltip key={mode} title={otherBaseline.blockedReason ?? ''}>
+                        <span>
+                          <MenuItem
+                            disabled={Boolean(otherBaseline.blockedReason)}
+                            onClick={() => {
+                              setMoveAnchor(null)
+                              otherBaseline.onOpen(fieldBase, mode)
+                            }}
+                          >
+                            {label}
+                          </MenuItem>
+                        </span>
+                      </Tooltip>
+                    ))}
+                </Menu>
+              </>
+            )}
             <Tooltip title="Remove from this stage">
               <IconButton
                 size="small"
@@ -256,7 +347,7 @@ export const CippBaselineStandardItem = ({
                   onRemove(fieldBase)
                 }}
               >
-                <Delete fontSize="small" />
+                <CippIcons.Delete fontSize="small" />
               </IconButton>
             </Tooltip>
           </Stack>
@@ -264,10 +355,14 @@ export const CippBaselineStandardItem = ({
       </AccordionSummary>
       <AccordionDetails>
         <Stack spacing={2}>
-          <Typography variant="body2" color="text.secondary">
+          <Typography variant="body2" sx={{
+            color: "text.secondary"
+          }}>
             {standard.helpText}
           </Typography>
-          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+          <Stack direction="row" spacing={1} useFlexGap sx={{
+            flexWrap: "wrap"
+          }}>
             {(standard.recommendedBy ?? []).map((source) => (
               <Chip
                 key={source}
@@ -280,15 +375,15 @@ export const CippBaselineStandardItem = ({
             {(standard.tag ?? []).map((tag) => (
               <Chip key={tag} variant="outlined" size="small" label={tag} />
             ))}
-            {requiredLicenseNames.length > 0 && (
+            {requiredLicenseGroups.length > 0 && (
               <Tooltip
-                title={`Tenants without one of these licenses are excluded from scoring for this standard (${(standard.requiredCapabilities ?? []).join(', ')})`}
+                title={`Tenants without these licenses are excluded from scoring for this standard (${requiredCapabilities.flat().join(', ')})`}
               >
                 <Chip
                   variant="outlined"
                   size="small"
                   color="warning"
-                  label={`Requires: ${requiredLicenseNames.join(' or ')}`}
+                  label={`Requires: ${requiredLicenseGroups.join(' and ')}`}
                 />
               </Tooltip>
             )}
@@ -300,9 +395,10 @@ export const CippBaselineStandardItem = ({
               <Stack
                 direction="row"
                 spacing={2}
-                alignItems="center"
-                justifyContent="space-between"
-              >
+                sx={{
+                  alignItems: "center",
+                  justifyContent: "space-between"
+                }}>
                 <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
                   Settings
                 </Typography>
@@ -310,7 +406,7 @@ export const CippBaselineStandardItem = ({
                   <Button
                     size="small"
                     variant="outlined"
-                    startIcon={<AutoFixHigh />}
+                    startIcon={<CippIcons.AutoFixHigh />}
                     onClick={applyRecommended}
                   >
                     Use recommended values
@@ -325,7 +421,9 @@ export const CippBaselineStandardItem = ({
               />
             </>
           ) : (
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               This standard has no configurable settings - it enforces a fixed
               value.
             </Typography>
@@ -365,14 +463,18 @@ export const CippBaselineStandardItem = ({
             // Template-backed standards (CA/Intune): the real expected value is the FULL
             // selected template (or every template in the package), resolved by the
             // engine at run time - a rendered preview here would mislead.
-            <Typography variant="caption" color="text.secondary">
+            <Typography variant="caption" sx={{
+              color: "text.secondary"
+            }}>
               {standard.package
                 ? 'This deploys and drift-checks every template tagged with the selected package. Membership is resolved fresh on every run: tagging a template with this package adds it to the baseline automatically, untagging removes it. All templates in the package share the options configured above.'
                 : 'The expected configuration is the full selected template - use the preview button on the template picker to inspect it. The engine compares every setting in it against the tenant on each run.'}
             </Typography>
           ) : (
             <>
-              <Stack direction="row" spacing={1} alignItems="center">
+              <Stack direction="row" spacing={1} sx={{
+                alignItems: "center"
+              }}>
                 <Typography
                   variant="caption"
                   sx={{
@@ -417,7 +519,7 @@ export const CippBaselineStandardItem = ({
         </Stack>
       </AccordionDetails>
     </Accordion>
-  )
+  );
 }
 
 export default CippBaselineStandardItem

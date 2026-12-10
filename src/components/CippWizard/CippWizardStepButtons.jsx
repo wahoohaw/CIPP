@@ -17,8 +17,12 @@ export const CippWizardStepButtons = (props) => {
     noNextButton = false,
     noSubmitButton = false,
     nextButtonDisabled = false,
+    submitButtonDisabled = false,
     replacementBehaviour,
     queryKeys,
+    jobProgress,
+    onSubmit,
+    onSuccess,
     ...other
   } = props;
   const { isValid, isSubmitted, isSubmitting } = useFormState({ control: formControl.control });
@@ -44,7 +48,12 @@ export const CippWizardStepButtons = (props) => {
         newData[key] = value;
       }
     });
-    sendForm.mutate({ url: postUrl, data: newData });
+    onSubmit?.();
+    // onSuccess gets the response and the data that was posted, for a step that queues a follow-up.
+    sendForm.mutate(
+      { url: postUrl, data: newData },
+      onSuccess ? { onSuccess: (response) => onSuccess(response, newData) } : undefined
+    );
   };
 
   const buttonStack = (
@@ -78,7 +87,7 @@ export const CippWizardStepButtons = (props) => {
       )}
       {!noSubmitButton && currentStep === lastStep && (
         <form onSubmit={formControl.handleSubmit(handleSubmit)}>
-          <Button size="large" type="submit" variant="contained" disabled={sendForm.isPending}>
+          <Button size="large" type="submit" variant="contained" disabled={sendForm.isPending || submitButtonDisabled}>
             {isSubmitted ? "Resubmit" : "Submit"}
           </Button>
         </form>
@@ -87,7 +96,7 @@ export const CippWizardStepButtons = (props) => {
         <Button
           size="large"
           variant="contained"
-          color="success"
+          color={dialogContext.completionButton.color ?? "primary"}
           onClick={dialogContext.completionButton.onClick}
         >
           {dialogContext.completionButton.label}
@@ -98,7 +107,7 @@ export const CippWizardStepButtons = (props) => {
 
   return (
     <>
-      <CippApiResults apiObject={sendForm} />
+      <CippApiResults apiObject={sendForm} jobProgress={jobProgress} />
       {dialogContext?.actionsEl ? createPortal(buttonStack, dialogContext.actionsEl) : buttonStack}
     </>
   );

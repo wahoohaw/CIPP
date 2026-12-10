@@ -23,25 +23,16 @@ import {
   Typography,
   useMediaQuery,
 } from "@mui/material";
-import {
-  CheckCircle,
-  DeselectOutlined,
-  DoneAll,
-  Error as ErrorIcon,
-  ExpandLess,
-  ExpandMore,
-  NavigateBefore,
-  NavigateNext,
-  SettingsBackupRestore,
-  UploadFile,
-  Warning,
-} from "@mui/icons-material";
+import { CippIcons } from "../../utils/icon-registry"
 import { ApiPostCall } from "../../api/ApiCall";
 import { CippApiResults } from "./CippApiResults";
 import { useState, useEffect, useMemo } from "react";
 
 const TABLE_LABELS = {
   AppPermissions: "App Permissions",
+  BaselineRollouts: "Baselines",
+  Baselines: "Baseline Standards",
+  BaselineRolloutState: "Baseline Tenant Stages",
   CommunityRepos: "Community Repositories",
   Config: "CIPP Configuration",
   CustomPowershellScripts: "Custom PowerShell/Test Scripts",
@@ -59,7 +50,6 @@ const TABLE_LABELS = {
   WebhookRules: "Webhook Rules",
   "templates:AppApprovalTemplate": "App Approval Templates",
   "templates:AssignmentFilterTemplate": "Assignment Filter Templates",
-  "templates:BPATemplate": "BPA Templates",
   "templates:CATemplate": "Conditional Access Templates",
   "templates:ConnectionfilterTemplate": "Connection Filter Templates",
   "templates:ContactTemplate": "Contact Templates",
@@ -87,6 +77,9 @@ const getItemCategoryKey = (item) => {
 };
 
 const IGNORED_CATEGORY_KEYS = new Set();
+
+// Must match the row key Invoke-ExecRestoreBackup builds for SelectedItems
+const getItemKey = (item) => `${item.table}|${item.PartitionKey}|${item.RowKey}`;
 
 // Returns the best human-readable display name for a backup item
 const getItemDisplayName = (item) => {
@@ -143,7 +136,7 @@ export const CippRestoreWizard = ({
 }) => {
   const mdDown = useMediaQuery((theme) => theme.breakpoints.down("md"));
   const [step, setStep] = useState(0);
-  const [selectedCategories, setSelectedCategories] = useState({});
+  const [selection, setSelection] = useState({ source: null, keys: null });
   const [expandedCategories, setExpandedCategories] = useState({});
 
   const handleToggleExpand = (key) =>
@@ -156,15 +149,21 @@ export const CippRestoreWizard = ({
 
   const categories = useMemo(() => {
     if (!Array.isArray(backupData)) return [];
-    const counts = {};
+    const itemsByKey = {};
     backupData.forEach((item) => {
       const key = getItemCategoryKey(item);
-      counts[key] = (counts[key] || 0) + 1;
+      (itemsByKey[key] ||= []).push(item);
     });
-    return Object.entries(counts)
+    return Object.entries(itemsByKey)
       .filter(([key]) => !IGNORED_CATEGORY_KEYS.has(key))
       .sort((a, b) => (TABLE_LABELS[a[0]] || a[0]).localeCompare(TABLE_LABELS[b[0]] || b[0]))
-      .map(([key, count]) => ({ key, label: TABLE_LABELS[key] || key, count }));
+      .map(([key, items]) => ({
+        key,
+        label: TABLE_LABELS[key] || key,
+        count: items.length,
+        items,
+        itemKeys: items.map(getItemKey),
+      }));
   }, [backupData]);
 
   useEffect(() => {
@@ -175,49 +174,69 @@ export const CippRestoreWizard = ({
     }
   }, [open]);
 
-  useEffect(() => {
-    if (categories.length > 0) {
-      const all = {};
-      categories.forEach((c) => {
-        all[c.key] = true;
-      });
-      setSelectedCategories(all);
-    } else {
-      setSelectedCategories({});
-    }
-  }, [categories]);
+  const allKeys = useMemo(() => categories.flatMap((c) => c.itemKeys), [categories]);
+  const allKeySet = useMemo(() => new Set(allKeys), [allKeys]);
+  // A selection made for an earlier backup does not apply: start from everything selected.
+  const selectedKeys = selection.source === allKeys ? selection.keys : allKeySet;
+  const setSelectedKeys = (update) =>
+    setSelection({
+      source: allKeys,
+      keys: typeof update === "function" ? update(selectedKeys) : update,
+    });
 
-  const selectedCount = Object.values(selectedCategories).filter(Boolean).length;
+  // Selected item count per category key
+  const selectedByCategory = useMemo(
+    () =>
+      Object.fromEntries(
+        categories.map((c) => [c.key, c.itemKeys.filter((k) => selectedKeys.has(k)).length]),
+      ),
+    [categories, selectedKeys],
+  );
+
+  const selectedCount = categories.filter((c) => selectedByCategory[c.key] > 0).length;
   const totalCount = categories.length;
 
   const filteredData = useMemo(
     () =>
       Array.isArray(backupData)
-        ? backupData.filter((item) => selectedCategories[getItemCategoryKey(item)])
+        ? backupData.filter((item) => selectedKeys.has(getItemKey(item)))
         : [],
-    [backupData, selectedCategories],
+    [backupData, selectedKeys],
   );
 
-  const handleSelectAll = () => {
-    const all = {};
-    categories.forEach((c) => {
-      all[c.key] = true;
+  const handleSelectAll = () => setSelectedKeys(new Set(allKeys));
+
+  const handleDeselectAll = () => setSelectedKeys(new Set());
+
+  const handleToggleCategory = (cat) =>
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      const allSelected = selectedByCategory[cat.key] === cat.count;
+      cat.itemKeys.forEach((k) => (allSelected ? next.delete(k) : next.add(k)));
+      return next;
     });
-    setSelectedCategories(all);
-  };
 
-  const handleDeselectAll = () => setSelectedCategories({});
-
-  const handleToggleCategory = (key) =>
-    setSelectedCategories((prev) => ({ ...prev, [key]: !prev[key] }));
+  const handleToggleItem = (key) =>
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   const handleConfirmRestore = () => {
-    const selectedTypes = Object.keys(selectedCategories).filter((k) => selectedCategories[k]);
     if (backupName) {
-      // Blob backup: let the API fetch and filter server-side
+      // Blob backup: let the API fetch and filter server-side. Whole categories go by name,
+      // partly selected ones by row.
+      const selectedTypes = categories
+        .filter((c) => selectedByCategory[c.key] === c.count)
+        .map((c) => c.key);
+      const selectedItems = categories
+        .filter((c) => selectedByCategory[c.key] > 0 && selectedByCategory[c.key] < c.count)
+        .flatMap((c) => c.itemKeys.filter((k) => selectedKeys.has(k)));
       restoreAction.mutate({
         url: "/api/ExecRestoreBackup",
-        data: { BackupName: backupName, SelectedTypes: selectedTypes },
+        data: { BackupName: backupName, SelectedTypes: selectedTypes, SelectedItems: selectedItems },
       });
     } else {
       // File upload: post the filtered data directly
@@ -237,7 +256,7 @@ export const CippRestoreWizard = ({
             variant="subtitle1"
             sx={{ display: "flex", alignItems: "center", gap: 1, mb: 1 }}
           >
-            <UploadFile color="primary" fontSize="small" />
+            <CippIcons.UploadFile color="primary" fontSize="small" />
             <strong>Backup Source</strong>
           </Typography>
           <Box
@@ -269,7 +288,7 @@ export const CippRestoreWizard = ({
 
       {validationResult &&
         (validationResult.isValid ? (
-          <Alert severity="success" icon={<CheckCircle />}>
+          <Alert severity="success" icon={<CippIcons.CheckCircle />}>
             <AlertTitle>Validation Passed</AlertTitle>
             <Typography variant="body2">
               {validationResult.validRows} valid rows across {categories.length} categories.
@@ -278,7 +297,9 @@ export const CippRestoreWizard = ({
             {validationResult.warnings?.length > 0 && (
               <Box sx={{ mt: 1 }}>
                 {validationResult.warnings.map((w, i) => (
-                  <Typography key={i} variant="body2" color="warning.main">
+                  <Typography key={i} variant="body2" sx={{
+                    color: "warning.main"
+                  }}>
                     ⚠ {w}
                   </Typography>
                 ))}
@@ -286,7 +307,7 @@ export const CippRestoreWizard = ({
             )}
           </Alert>
         ) : (
-          <Alert severity="error" icon={<ErrorIcon />}>
+          <Alert severity="error" icon={<CippIcons.Error />}>
             <AlertTitle>Validation Failed</AlertTitle>
             <Typography variant="body2" sx={{ mb: 1 }}>
               This backup cannot be restored safely.
@@ -305,13 +326,16 @@ export const CippRestoreWizard = ({
   const StepSelectCategories = () => (
     <Stack spacing={2}>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <Typography variant="body2" color="text.secondary">
-          {selectedCount} of {totalCount} categories selected ({filteredData.length} items)
+        <Typography variant="body2" sx={{
+          color: "text.secondary"
+        }}>
+          {selectedCount} of {totalCount} categories selected ({filteredData.length} of{" "}
+          {allKeys.length} items)
         </Typography>
         <Stack direction="row" spacing={1}>
           <Button
             size="small"
-            startIcon={<DoneAll />}
+            startIcon={<CippIcons.DoneAll />}
             onClick={handleSelectAll}
             disabled={selectedCount === totalCount}
           >
@@ -319,7 +343,7 @@ export const CippRestoreWizard = ({
           </Button>
           <Button
             size="small"
-            startIcon={<DeselectOutlined />}
+            startIcon={<CippIcons.DeselectOutlined />}
             onClick={handleDeselectAll}
             disabled={selectedCount === 0}
           >
@@ -331,9 +355,8 @@ export const CippRestoreWizard = ({
       <FormGroup sx={{ width: "100%" }}>
         <Stack spacing={0}>
           {categories.map((cat) => {
-            const items = Array.isArray(backupData)
-              ? backupData.filter((item) => getItemCategoryKey(item) === cat.key)
-              : [];
+            const items = cat.items;
+            const selectedInCat = selectedByCategory[cat.key];
             const isExpanded = !!expandedCategories[cat.key];
             return (
               <Box key={cat.key} sx={{ width: "100%", minWidth: 0 }}>
@@ -342,8 +365,9 @@ export const CippRestoreWizard = ({
                     sx={{ flex: 1, mr: 0, minWidth: 0, overflow: "hidden" }}
                     control={
                       <Checkbox
-                        checked={!!selectedCategories[cat.key]}
-                        onChange={() => handleToggleCategory(cat.key)}
+                        checked={selectedInCat === cat.count}
+                        indeterminate={selectedInCat > 0 && selectedInCat < cat.count}
+                        onChange={() => handleToggleCategory(cat)}
                         size="small"
                       />
                     }
@@ -361,7 +385,9 @@ export const CippRestoreWizard = ({
                           {cat.label}
                         </Typography>
                         <Chip
-                          label={cat.count}
+                          label={
+                            selectedInCat === cat.count ? cat.count : `${selectedInCat} / ${cat.count}`
+                          }
                           size="small"
                           variant="outlined"
                           sx={{ flexShrink: 0 }}
@@ -369,12 +395,12 @@ export const CippRestoreWizard = ({
                       </Box>
                     }
                   />
-                  <Tooltip title={isExpanded ? "Hide items" : "Preview items"}>
+                  <Tooltip title={isExpanded ? "Hide items" : "Choose items"}>
                     <IconButton size="small" onClick={() => handleToggleExpand(cat.key)}>
                       {isExpanded ? (
-                        <ExpandLess fontSize="small" />
+                        <CippIcons.ExpandLess fontSize="small" />
                       ) : (
-                        <ExpandMore fontSize="small" />
+                        <CippIcons.ExpandMore fontSize="small" />
                       )}
                     </IconButton>
                   </Tooltip>
@@ -384,7 +410,7 @@ export const CippRestoreWizard = ({
                     sx={{
                       mr: 0.5,
                       mb: 1,
-                      maxHeight: 200,
+                      maxHeight: 300,
                       overflowY: "auto",
                       overflowX: "hidden",
                       bgcolor: (theme) => (theme.palette.mode === "dark" ? "grey.900" : "grey.50"),
@@ -398,8 +424,20 @@ export const CippRestoreWizard = ({
                         name !== item.RowKey && item.RowKey
                           ? item.RowKey.replace(/\.json$/, "")
                           : null;
+                      const itemKey = cat.itemKeys[i];
                       return (
-                        <Box key={i} sx={{ px: 1, py: 0.25 }}>
+                        <Box
+                          key={itemKey}
+                          sx={{ px: 0.5, display: "flex", alignItems: "center", minWidth: 0 }}
+                        >
+                          <Checkbox
+                            size="small"
+                            sx={{ p: 0.5 }}
+                            checked={selectedKeys.has(itemKey)}
+                            onChange={() => handleToggleItem(itemKey)}
+                            inputProps={{ "aria-label": name }}
+                          />
+                          <Box sx={{ minWidth: 0 }}>
                           <Typography
                             variant="caption"
                             title={name}
@@ -415,18 +453,18 @@ export const CippRestoreWizard = ({
                           {sub && (
                             <Typography
                               variant="caption"
-                              color="text.secondary"
                               title={sub}
                               sx={{
+                                color: "text.secondary",
                                 display: "block",
                                 whiteSpace: "nowrap",
                                 overflow: "hidden",
-                                textOverflow: "ellipsis",
-                              }}
-                            >
+                                textOverflow: "ellipsis"
+                              }}>
                               {sub}
                             </Typography>
                           )}
+                          </Box>
                         </Box>
                       );
                     })}
@@ -444,7 +482,7 @@ export const CippRestoreWizard = ({
   const StepConfirm = () => (
     <Stack spacing={2}>
       {!restoreAction.isSuccess && (
-        <Alert severity="warning" icon={<Warning />}>
+        <Alert severity="warning" icon={<CippIcons.Warning />}>
           <AlertTitle>Confirm Restore</AlertTitle>
           This will overwrite your current CIPP configuration for the selected categories. This
           action cannot be undone.
@@ -455,13 +493,24 @@ export const CippRestoreWizard = ({
           {selectedCount} {selectedCount === 1 ? "category" : "categories"} ({filteredData.length}{" "}
           items) selected for restore:
         </Typography>
-        <Stack useFlexGap direction="row" flexWrap="wrap" gap={1} sx={{ mt: 1 }}>
+        <Stack
+          useFlexGap
+          direction="row"
+          sx={{
+            flexWrap: "wrap",
+            gap: 1,
+            mt: 1
+          }}>
           {categories
-            .filter((c) => selectedCategories[c.key])
+            .filter((c) => selectedByCategory[c.key] > 0)
             .map((c) => (
               <Chip
                 key={c.key}
-                label={`${c.label} (${c.count})`}
+                label={
+                  selectedByCategory[c.key] === c.count
+                    ? `${c.label} (${c.count})`
+                    : `${c.label} (${selectedByCategory[c.key]} of ${c.count})`
+                }
                 color="primary"
                 variant="outlined"
                 size="small"
@@ -474,7 +523,9 @@ export const CippRestoreWizard = ({
   );
 
   const StepComponents = [StepValidation, StepSelectCategories, StepConfirm];
-  const CurrentStep = StepComponents[step];
+  // Called, not mounted as <CurrentStep />: a component defined in render remounts on every
+  // state change, which would reset the item list's scroll position on each checkbox click.
+  const renderStep = StepComponents[step];
 
   const canProceed =
     step === 0 ? validationResult?.isValid : step === 1 ? selectedCount > 0 : false;
@@ -482,7 +533,7 @@ export const CippRestoreWizard = ({
   return (
     <Dialog open={open} onClose={onClose} fullWidth size="lg" fullScreen={mdDown}>
       <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1, p: 2 }}>
-        <SettingsBackupRestore />
+        <CippIcons.SettingsBackupRestore />
         Restore Backup
       </DialogTitle>
       {!isLoading && (
@@ -512,12 +563,14 @@ export const CippRestoreWizard = ({
             }}
           >
             <CircularProgress />
-            <Typography variant="body2" color="text.secondary">
+            <Typography variant="body2" sx={{
+              color: "text.secondary"
+            }}>
               Loading backup&hellip;
             </Typography>
           </Box>
         ) : (
-          <CurrentStep />
+          renderStep()
         )}
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
@@ -525,14 +578,14 @@ export const CippRestoreWizard = ({
           {restoreAction.isSuccess ? "Close" : "Cancel"}
         </Button>
         {!isLoading && step > 0 && !restoreAction.isSuccess && (
-          <Button startIcon={<NavigateBefore />} onClick={() => setStep((s) => s - 1)}>
+          <Button startIcon={<CippIcons.NavigateBefore />} onClick={() => setStep((s) => s - 1)}>
             Back
           </Button>
         )}
         {!isLoading && step < WIZARD_STEPS.length - 1 && (
           <Button
             variant="contained"
-            endIcon={<NavigateNext />}
+            endIcon={<CippIcons.NavigateNext />}
             onClick={() => setStep((s) => s + 1)}
             disabled={!canProceed}
           >
@@ -543,7 +596,7 @@ export const CippRestoreWizard = ({
           <Button
             variant="contained"
             color="warning"
-            startIcon={<SettingsBackupRestore />}
+            startIcon={<CippIcons.SettingsBackupRestore />}
             onClick={handleConfirmRestore}
             disabled={selectedCount === 0 || restoreAction.isPending}
           >
